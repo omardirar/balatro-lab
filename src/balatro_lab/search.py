@@ -1,0 +1,244 @@
+"""All planning starts with player_view. No true game, seed or RNG is accepted."""
+
+from collections import Counter
+from itertools import combinations
+from math import log1p
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
+from jackdaw.core import Game, Legality
+from jackdaw.engine.actions import (
+    PlayHand,
+    Discard,
+    BuyCard,
+    SwapJokersRight,
+    NextRound,
+    SelectBlind,
+    UseConsumable,
+    OpenBooster,
+    PickPackCard,
+    SkipPack,
+    CashOut,
+    RedeemVoucher,
+)
+
+
+class Rule(BaseModel):
+    """A small editable policy language, evaluated without Python eval."""
+
+    model_config = ConfigDict(extra="forbid")
+    when: Literal["early", "late", "poor", "rich", "always"]
+    action: Literal[
+        "joker", "planet", "pack", "voucher", "discard", "rental", "scaling"
+    ]
+    weight: float = Field(ge=-5, le=5)
+
+
+class Program(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    beam: int = Field(default=2, ge=1, le=6)
+    samples: int = Field(default=2, ge=0, le=6)
+    reserve: int = Field(default=3, ge=0, le=20)
+    rules: list[Rule] = Field(default_factory=list, max_length=8)
+
+
+def weight(program, g, action):
+    active = {
+        "always",
+        "early" if g.ante <= 3 else "late",
+        "poor" if g.dollars < 10 else "rich",
+    }
+    return sum(
+        r.weight for r in program.rules if r.action == action and r.when in active
+    )
+
+
+def plays(g):
+    """Exact enumeration in current order. Roll bounds in a sampled world."""
+    size = len(g.hand)
+    forced = {i for i, c in enumerate(g.hand) if c.ability.get("forced_selection")}
+    for n in range(1, min(5, size) + 1):
+        for p in combinations(range(size), n):
+            if forced.issubset(p):
+                yield g.preview_play(p, rolls="low").total, p
+
+
+def discards(g):
+    hand = g.hand
+    ranks = Counter(c.rank for c in hand)
+    suit = Counter(c.suit for c in hand).most_common(1)[0][0]
+    for indices in (
+        [i for i, c in enumerate(hand) if c.suit != suit],
+        [i for i, c in enumerate(hand) if ranks[c.rank] == 1],
+        list(range(len(hand))),
+    ):
+        action = Discard(tuple(indices[-5:]))
+        if indices and not g.check(action):
+            yield action
+
+
+def tactical(view, g, actions, program, allow_swap, net, examples):
+    ranked = sorted(plays(g), reverse=True)
+    best, p = ranked[0]
+    target = max(1, g.blind.chips - g.chips)
+    if allow_swap and len(g.jokers) > 1:
+        swaps = []
+        for a in actions:
+            if isinstance(a, SwapJokersRight):
+                trial = g.clone()
+                trial.step(a)
+                swaps.append((trial.preview_play(p, rolls="low").total, a))
+        if swaps:
+            score, swap = max(swaps, key=lambda t: t[0])
+            if score > best:
+                return swap
+    choices = [
+        (float(score), PlayHand(cards))
+        for score, cards in ranked[: max(2, program.beam)]
+    ]
+    # One more decision in each independent world. Combine the current hand and
+    # next hand, charging discards for the opportunity cost of keeping a hand.
+    if program.samples and best < target:
+        pool = choices[: program.beam]
+        if any(isinstance(a, Discard) for a in actions):
+            pool.extend((0, d) for d in dict.fromkeys(discards(g)))
+        worlds = [
+            Game.from_player_view(view, seed=f"MC{i:06d}")
+            for i in range(program.samples)
+        ]
+        choices = []
+        for score, a in pool:
+            total = 0
+            for world in worlds:
+                trial = world.clone()
+                trial.step(a)
+                future = 0
+                if trial.phase == "selecting_hand" and trial.round == g.round:
+                    future = max(plays(trial))[0]
+                if isinstance(a, Discard):
+                    value = future * (1.05 + 0.1 * weight(program, g, "discard"))
+                else:
+                    value = score + future * 0.55
+                total += value
+            choices.append((total / len(worlds), a))
+    if examples is not None or net is not None:
+        rows = [
+            [
+                g.ante / 8,
+                g.hands_left / 5,
+                g.discards_left / 4,
+                g.dollars / 25,
+                len(g.jokers) / 5,
+                log1p(target) / 10,
+                float(isinstance(a, Discard)),
+                len(a.card_indices) / 5,
+                log1p(max(0, s)) / 10,
+                min(2, s / target),
+            ]
+            for s, a in choices
+        ]
+        if examples is not None:
+            examples.append((rows, max(range(len(rows)), key=lambda i: choices[i][0])))
+        if net is not None and best < target:
+            estimates = net(rows)
+            choices = [
+                (s * (1 + 0.2 * e), a)
+                for (s, a), e in zip(choices, estimates, strict=True)
+            ]
+    return max(choices, key=lambda t: t[0])[1]
+
+
+SCALING = {
+    "j_runner",
+    "j_green_joker",
+    "j_square",
+    "j_hologram",
+    "j_constellation",
+    "j_supernova",
+    "j_ride_the_bus",
+    "j_vampire",
+    "j_campfire",
+    "j_trousers",
+}
+PREMIUM = {
+    "j_blueprint",
+    "j_brainstorm",
+    "j_cavendish",
+    "j_chad",
+    "j_photograph",
+    "j_stencil",
+    "j_gros_michel",
+}
+PLANETS = {
+    "c_pluto",
+    "c_mercury",
+    "c_uranus",
+    "c_venus",
+    "c_mars",
+    "c_saturn",
+    "c_jupiter",
+    "c_earth",
+    "c_neptune",
+    "c_planet_x",
+    "c_ceres",
+    "c_eris",
+}
+
+
+def purchase(g, a, program, objective):
+    if isinstance(a, NextRound):
+        return 0
+    if isinstance(a, SkipPack):
+        return -1
+    if isinstance(a, BuyCard):
+        c = g.shop_jokers[a.shop_index]
+    elif isinstance(a, PickPackCard):
+        c = g.pack_cards[a.card_index]
+    elif isinstance(a, OpenBooster):
+        c = g.shop_boosters[a.card_index]
+    elif isinstance(a, RedeemVoucher):
+        c = g.shop_vouchers[a.card_index]
+    else:
+        return -100
+    price = 0 if isinstance(a, PickPackCard) else c.cost
+    # Approximate forgone interest over the next two blinds.
+    interest = lambda cash: min(5, max(0, cash // 5))
+    cost = 0.35 * price + 1.1 * (interest(g.dollars) - interest(g.dollars - price))
+    if price and g.jokers and g.dollars - price < program.reserve:
+        cost += 3
+    key = c.key
+    if key.startswith("j_"):
+        value = 5 + weight(program, g, "joker") + 5 * (key in PREMIUM)
+        if key in SCALING:
+            value += (4 if objective == "endless" else max(0, 4 - g.ante)) + weight(
+                program, g, "scaling"
+            )
+        if c.rental:
+            value += weight(program, g, "rental") - 3
+        if c.perishable:
+            value -= 1
+    elif key.startswith("p_"):
+        value = (5 if "buffoon" in key and len(g.jokers) < 5 else 2) + weight(
+            program, g, "pack"
+        )
+    elif key.startswith("v_"):
+        value = 4 + weight(program, g, "voucher")
+    elif key in PLANETS:
+        value = 2 + weight(program, g, "planet")
+    else:
+        value = 1.5
+    return value - cost
+
+
+def decide(view, program, objective="gold", allow_swap=True, net=None, examples=None):
+    g = Game.from_player_view(view, seed="THOUGHT")
+    actions = g.legal_actions(Legality.BALATROBOT)
+    for a in actions:
+        if isinstance(a, (SelectBlind, CashOut)):
+            return a
+        if isinstance(a, UseConsumable) and (
+            g.phase == "selecting_hand" or g.consumables[a.card_index].key in PLANETS
+        ):
+            return a
+    if g.phase == "selecting_hand":
+        return tactical(view, g, actions, program, allow_swap, net, examples)
+    return max(actions, key=lambda a: purchase(g, a, program, objective))
