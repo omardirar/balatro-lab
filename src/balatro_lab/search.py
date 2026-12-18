@@ -4,22 +4,23 @@ from collections import Counter
 from itertools import combinations
 from math import log1p
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+
 from jackdaw.core import Game, Legality
 from jackdaw.engine.actions import (
-    PlayHand,
-    Discard,
     BuyCard,
-    SwapJokersRight,
+    CashOut,
+    Discard,
     NextRound,
-    SelectBlind,
-    UseConsumable,
     OpenBooster,
     PickPackCard,
-    SkipPack,
-    CashOut,
+    PlayHand,
     RedeemVoucher,
+    SelectBlind,
+    SkipPack,
+    SwapJokersRight,
+    UseConsumable,
 )
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Rule(BaseModel):

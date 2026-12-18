@@ -1,9 +1,12 @@
 """Distil search choices and estimate terminal outcomes. Never train on evaluation traces."""
 
-import hashlib, json, time
+import hashlib
+import json
+import time
 from functools import lru_cache
-from .store import HOME, events, log
+
 from .evaluate import batch, seeds
+from .store import HOME, events, log
 
 
 def network():
@@ -98,7 +101,12 @@ def train(job, spec, teacher):
         path = HOME / f"model-{job}-{epoch}-{time.time_ns()}.pt"
         tmp = path.with_suffix(".part")
         torch.save(
-            dict(weights=net.state_dict(), optimizer=opt.state_dict(), epoch=epoch), tmp
+            {
+                "weights": net.state_dict(),
+                "optimizer": opt.state_dict(),
+                "epoch": epoch,
+            },
+            tmp,
         )
         tmp.replace(path)
         log(

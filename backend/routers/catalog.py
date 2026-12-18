@@ -2,17 +2,19 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from backend.models.database import Agent, Task, Experiment, Benchmark, get_db, now
+
+from backend.models.database import Agent, Benchmark, Experiment, Task, get_db, now
 from backend.models.schemas import (
     AgentCreate,
-    TaskCreate,
-    ExperimentCreate,
-    BenchmarkCreate,
     AgentUpdate,
+    BenchmarkCreate,
+    ExperimentCreate,
+    TaskCreate,
     TaskUpdate,
 )
 
 router = APIRouter()
+SESSION = Depends(get_db)
 
 
 async def find(db, model, key):
@@ -26,15 +28,15 @@ def routes(model, schema, name):
     path = "/" + name
 
     @router.get(path + "/")
-    async def listing(db=Depends(get_db)):
+    async def listing(db=SESSION):
         return {name: (await db.scalars(select(model).order_by(model.id))).all()}
 
     @router.get(path + "/{key}")
-    async def detail(key: int, db=Depends(get_db)):
+    async def detail(key: int, db=SESSION):
         return await find(db, model, key)
 
     @router.post(path + "/")
-    async def create(body: schema, db=Depends(get_db)):
+    async def create(body: schema, db=SESSION):
         if model is Task and body.agent_id is not None:
             await find(db, Agent, body.agent_id)
         obj = model(**body.model_dump())
@@ -54,7 +56,7 @@ for args in [
 
 
 @router.put("/agents/{key}")
-async def edit(key: int, body: AgentUpdate, db=Depends(get_db)):
+async def edit(key: int, body: AgentUpdate, db=SESSION):
     obj = await find(db, Agent, key)
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(obj, k, v)
@@ -64,7 +66,7 @@ async def edit(key: int, body: AgentUpdate, db=Depends(get_db)):
 
 
 @router.put("/tasks/{key}")
-async def update(key: int, body: TaskUpdate, db=Depends(get_db)):
+async def update(key: int, body: TaskUpdate, db=SESSION):
     obj = await find(db, Task, key)
     if obj.status in ("completed", "failed"):
         raise HTTPException(409, "Finalized")
@@ -78,7 +80,7 @@ async def update(key: int, body: TaskUpdate, db=Depends(get_db)):
 
 
 @router.patch("/tasks/{key}/assign-agent")
-async def assign(key: int, agent_id: int, db=Depends(get_db)):
+async def assign(key: int, agent_id: int, db=SESSION):
     obj = await find(db, Task, key)
     if obj.status != "pending":
         raise HTTPException(409, "Already assigned")
@@ -91,7 +93,7 @@ async def assign(key: int, agent_id: int, db=Depends(get_db)):
 
 
 @router.patch("/tasks/{key}/complete")
-async def complete(key: int, result_data: str, db=Depends(get_db)):
+async def complete(key: int, result_data: str, db=SESSION):
     return await update(
         key, TaskUpdate(status="completed", result_data=result_data), db
     )

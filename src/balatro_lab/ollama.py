@@ -1,6 +1,7 @@
 """Only local, typed inference. The model never receives a shell or an arbitrary URL."""
 
 import httpx
+
 from .store import log
 
 MODEL = "qwen3.5:9b"
@@ -12,15 +13,20 @@ def ask(job, prompt, schema):
     ) as client:
         tags = client.get("/api/tags").raise_for_status().json()["models"]
         digest = next(m["digest"] for m in tags if m["name"] == MODEL)
-        body = dict(
-            model=MODEL,
-            stream=False,
-            think=False,
-            keep_alive=0,
-            format=schema.model_json_schema(),
-            options=dict(seed=41, temperature=0, num_ctx=8192, num_predict=900),
-            messages=[dict(role="user", content=prompt)],
-        )
+        body = {
+            "model": MODEL,
+            "stream": False,
+            "think": False,
+            "keep_alive": 0,
+            "format": schema.model_json_schema(),
+            "options": {
+                "seed": 41,
+                "temperature": 0,
+                "num_ctx": 8192,
+                "num_predict": 900,
+            },
+            "messages": [{"role": "user", "content": prompt}],
+        }
         log(job, "prompt", digest=digest, request=body)
         reply = client.post("/api/chat", json=body).raise_for_status().json()
         raw = reply["message"]["content"]

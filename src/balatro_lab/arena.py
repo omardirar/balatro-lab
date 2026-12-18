@@ -1,9 +1,11 @@
 """Trusted execution only. Policies receive a detached public document."""
 
 from secrets import randbits
-from jackdaw.core import Game
+
 from jackdaw.bridge import LiveAdapter, LiveBackend
+from jackdaw.core import Game
 from jackdaw.engine.actions import GamePhase
+
 from .store import HOME
 
 

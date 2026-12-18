@@ -1,8 +1,10 @@
 from itertools import product
+
 from jackdaw.bridge import SimBackend
 from jackdaw.bridge.backend import DECK_FROM_BOT
-from jackdaw.engine.actions import SelectBlind, PlayHand
 from jackdaw.core import Game
+from jackdaw.engine.actions import PlayHand, SelectBlind
+
 from balatro_lab.arena import Arena
 from balatro_lab.search import Program, decide, plays
 

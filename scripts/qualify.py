@@ -1,23 +1,28 @@
 """Compare settled BalatroBot views on every action with local game Lua."""
 
-import sys, json, time, hashlib
+import hashlib
+import json
+import sys
+import time
 from importlib.metadata import version
+from itertools import combinations
 from pathlib import Path
-from balatro_lab.arena import Arena
-from balatro_lab.store import HOME
+
 from jackdaw.core import Game, Legality
 from jackdaw.engine.actions import (
-    PlayHand,
-    Discard,
-    SelectBlind,
-    CashOut,
-    NextRound,
     BuyCard,
+    CashOut,
+    Discard,
+    NextRound,
     OpenBooster,
-    SkipPack,
     PickPackCard,
+    PlayHand,
+    SelectBlind,
+    SkipPack,
 )
-from itertools import combinations
+
+from balatro_lab.arena import Arena
+from balatro_lab.store import HOME
 
 REF = HOME / "reference"
 sys.path.insert(0, str(REF))
@@ -55,6 +60,20 @@ def scripted(view, step):
     raise RuntimeError(actions)
 
 
+def verify_rng(client, arena):
+    # Referee-only introspection. No debug fields cross the policy boundary.
+    local = arena.game.view("rng")
+    reference = client.call("engine_debug_state")["rng"]
+    if reference.pop("seed") != local["seed"]:
+        raise ValueError("Seed mismatch")
+    expected = {**local["streams"], "hashed_seed": local["hashed_seed"]}
+    if reference.keys() != expected.keys():
+        raise ValueError(reference.keys() ^ expected.keys())
+    for stream, value in expected.items():
+        if abs(reference[stream] - value) > 1e-13:
+            raise ValueError((stream, reference[stream], value))
+
+
 def check():
     assert (REF / "runtime/game_src/version.jkr").read_text().splitlines()[
         0
@@ -70,10 +89,14 @@ def check():
             ("yellow", 1, "ORACLE4"),
         ]:
             arena = Arena(deck, stake, seed, client)
+            verify_rng(client, arena)
+            checks = 1
             for i in range(120):
                 if arena.done("gold"):
                     break
                 arena.step(scripted(arena.observe(), i))
+                verify_rng(client, arena)
+                checks += 1
                 if seed == "TESTSEED" and i == 0:
                     assert [c.front for c in arena.game.hand] == [
                         "H_A",
@@ -86,23 +109,26 @@ def check():
                         "C_4",
                     ]
             b = arena.bridge
-            run = dict(
-                deck=deck,
-                stake=stake,
-                seed=seed,
-                methods=b.methods,
-                explained=b.explained,
-                reconciled=b.reconciled,
-                terminal=arena.done("gold"),
-            )
+            run = {
+                "deck": deck,
+                "stake": stake,
+                "seed": seed,
+                "methods": b.methods,
+                "explained": b.explained,
+                "reconciled": b.reconciled,
+                "terminal": arena.done("gold"),
+                "rng_checks": checks,
+            }
+            if not run["terminal"] or b.reconciled or set(b.explained) - {"S11"}:
+                raise ValueError(run)
             print(run, flush=True)
             runs.append(run)
-    report = dict(
-        engine=version("jackdaw"),
-        game="1.0.1o-FULL",
-        runs=runs,
-        script=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-    )
+    report = {
+        "engine": version("jackdaw"),
+        "game": "1.0.1o-FULL",
+        "runs": runs,
+        "script": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+    }
     (HOME / f"qualified-{time.time_ns()}.json").write_text(json.dumps(report, indent=2))
 
 

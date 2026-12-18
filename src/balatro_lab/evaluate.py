@@ -1,15 +1,19 @@
 """Versioned paired experiments. Only summaries go to the scientist."""
 
-import hashlib, math, statistics, json
-from concurrent.futures import ProcessPoolExecutor
+import hashlib
+import json
+import math
+import statistics
 from collections import Counter, defaultdict
-from itertools import combinations
+from concurrent.futures import ProcessPoolExecutor
 from importlib.metadata import version
-from pathlib import Path
+from itertools import combinations
+
 from jackdaw.engine.actions import PlayHand, SwapJokersRight, encode_action
+
 from .arena import Arena
-from .store import HOME, ROOT, log, events
 from .search import decide
+from .store import HOME, ROOT, events, log
 
 PROTOCOL = "paired-v1"
 
@@ -71,21 +75,21 @@ def play(args):
     if not arena.done(spec.objective):
         raise RuntimeError("Step budget exceeded, trial censored")
     g = arena.game
-    return dict(
-        seed=seed,
-        deck=spec.deck,
-        stake=spec.stake,
-        won=g.won,
-        ante=g.ante,
-        round=g.round,
-        total=sum(totals.values()),
-        peak=peak,
-        scaling=dict(totals),
-        cash=cash,
-        build=[c.key for c in g.jokers],
-        steps=len(trace),
-        actions=trace,
-    ), examples
+    return {
+        "seed": seed,
+        "deck": spec.deck,
+        "stake": spec.stake,
+        "won": g.won,
+        "ante": g.ante,
+        "round": g.round,
+        "total": sum(totals.values()),
+        "peak": peak,
+        "scaling": dict(totals),
+        "cash": cash,
+        "build": [c.key for c in g.jokers],
+        "steps": len(trace),
+        "actions": trace,
+    }, examples
 
 
 def batch(spec, items):
@@ -114,19 +118,19 @@ def summary(rows):
     pairs = Counter(
         " + ".join(p) for r in rows for p in combinations(sorted(r["build"]), 2)
     )
-    return dict(
-        n=n,
-        wins=wins,
-        win_rate=wins / n,
-        ci95=wilson(wins, n),
-        mean_ante=mean("ante"),
-        ante_sd=statistics.pstdev(r["ante"] for r in rows),
-        max_ante=max(r["ante"] for r in rows),
-        failures=dict(Counter(r["ante"] for r in rows if not r["won"])),
-        mean_score=mean("total"),
-        peak=max(r["peak"] for r in rows),
-        common_pairs=pairs.most_common(5),
-    )
+    return {
+        "n": n,
+        "wins": wins,
+        "win_rate": wins / n,
+        "ci95": wilson(wins, n),
+        "mean_ante": mean("ante"),
+        "ante_sd": statistics.pstdev(r["ante"] for r in rows),
+        "max_ante": max(r["ante"] for r in rows),
+        "failures": dict(Counter(r["ante"] for r in rows if not r["won"])),
+        "mean_score": mean("total"),
+        "peak": max(r["peak"] for r in rows),
+        "common_pairs": pairs.most_common(5),
+    }
 
 
 def compare(base, trial, objective):
@@ -136,17 +140,17 @@ def compare(base, trial, objective):
     down = sum(x < 0 for x in d)
     n = up + down
     p = min(1, 2 * sum(math.comb(n, i) for i in range(min(up, down) + 1)) / 2**n)
-    return dict(
-        metric=metric,
-        delta=statistics.mean(d),
-        better=up,
-        worse=down,
-        sign_p=p,
-        regression=down > up and p < 0.05,
-        retain=up > down and p < 0.05 and sum(d) > 0,
-        baseline=summary(base),
-        candidate=summary(trial),
-    )
+    return {
+        "metric": metric,
+        "delta": statistics.mean(d),
+        "better": up,
+        "worse": down,
+        "sign_p": p,
+        "regression": down > up and p < 0.05,
+        "retain": up > down and p < 0.05 and sum(d) > 0,
+        "baseline": summary(base),
+        "candidate": summary(trial),
+    }
 
 
 def evaluate(job, spec, base, trial, model=None):

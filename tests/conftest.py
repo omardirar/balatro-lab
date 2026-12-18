@@ -1,7 +1,8 @@
 import os
 import tempfile
-from fastapi.testclient import TestClient
+
 import pytest
+from fastapi.testclient import TestClient
 
 tmp = tempfile.TemporaryDirectory()
 os.environ["LAB_HOME"] = tmp.name

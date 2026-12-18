@@ -1,9 +1,13 @@
 """Single writer transactions. Task state is mutable, evidence is append-only."""
 
-import json, os, sqlite3, time
+import json
+import os
+import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 ROOT = Path(__file__).resolve().parents[2]

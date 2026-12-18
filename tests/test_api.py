@@ -4,10 +4,10 @@ import pytest
 @pytest.mark.parametrize(
     "route,data",
     [
-        ("agents", dict(name="qwen", type="scientist", capabilities=["plan"])),
-        ("tasks", dict(title="verify")),
-        ("benchmarks", dict(name="gold", parameters={"n": 4})),
-        ("experiments", dict(name="exp", goal="test")),
+        ("agents", {"name": "qwen", "type": "scientist", "capabilities": ["plan"]}),
+        ("tasks", {"title": "verify"}),
+        ("benchmarks", {"name": "gold", "parameters": {"n": 4}}),
+        ("experiments", {"name": "exp", "goal": "test"}),
     ],
 )
 def test_persistence(client, route, data):
@@ -24,3 +24,19 @@ def test_persistence(client, route, data):
         ).status_code
         == 403
     )
+
+
+def test_control(client):
+    job = client.post("/api/jobs", json={"kind": "benchmark", "delay": 300}).json()[
+        "id"
+    ]
+    assert client.get("/api/monitor").json()["jobs"][0]["id"] == job
+    assert client.post(f"/api/jobs/{job}/stop").status_code == 200
+    assert client.post(f"/api/jobs/{job}/stop").status_code == 409
+    assert client.post("/api/autonomy", json={}).json()["enabled"]
+    assert not client.post("/api/autonomy").json()["enabled"]
+    assert (
+        client.get("/api/events", params={"job": job}).json()[0]["kind"] == "cancelled"
+    )
+    assert client.post("/api/jobs", json={"workers": 200}).status_code == 422
+    assert client.post("/api/jobs", json={"seed": "LEAK"}).status_code == 422

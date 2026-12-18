@@ -1,14 +1,18 @@
+import functools
+import operator
+
 from balatro_lab import store as s
-from balatro_lab.evaluate import compare, seeds, wilson, play
+from balatro_lab.evaluate import compare, play, seeds, wilson
 from balatro_lab.search import Program
-from balatro_lab.train import train, predictor
+from balatro_lab.train import predictor, train
 
 
 def test_splits():
     assert (
         len(
             set(
-                sum(
+                functools.reduce(
+                    operator.iadd,
                     (
                         seeds(split, 128)
                         for split in ["training", "development", "heldout"]
@@ -20,7 +24,7 @@ def test_splits():
         == 384
     )
     assert wilson(0, 10)[1] > 0.27
-    row = dict(ante=1, won=False, total=100, peak=20, build=[])
+    row = {"ante": 1, "won": False, "total": 100, "peak": 20, "build": []}
     loss = [row] * 10
     win = [dict(row, won=True)] * 10
     assert compare(loss, win, "gold")["retain"]

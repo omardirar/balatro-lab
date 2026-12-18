@@ -3,7 +3,9 @@
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+
 from sqlalchemy import (
+    JSON,
     Column,
     DateTime,
     Float,
@@ -11,7 +13,6 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    JSON,
     inspect,
 )
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
