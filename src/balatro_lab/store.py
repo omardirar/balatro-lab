@@ -72,6 +72,21 @@ def db():
         conn.close()
 
 
+@contextmanager
+def read():
+    """Read-only consistent snapshots without taking a writer reservation."""
+    conn = sqlite3.connect(
+        f"{(HOME / 'research.db').as_uri()}?mode=ro", uri=True, timeout=5
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("pragma query_only=on")
+        conn.execute("begin")
+        yield conn
+    finally:
+        conn.close()
+
+
 def init():
     with db() as c:
         version = c.execute("pragma user_version").fetchone()[0]
@@ -120,7 +135,7 @@ def record_once(job, kind, **data):
 
 
 def events(job=None, kind=None, limit=100, before=None):
-    with db() as c:
+    with read() as c:
         rows = c.execute(
             """select * from events where (? is null or job=?) and
         (? is null or kind=?) and (? is null or id<?) order by id desc limit ?""",

@@ -1,6 +1,7 @@
-# Follow a single DHCP address in this home IPv4 subnet. Set bind to a specific
-# assigned address to pin it. A missing or ambiguous interface stops the listener.
+# Follow the primary DHCP address in this home IPv4 subnet. Set bind to a specific
+# assigned address to pin it. A missing interface stops the listener.
 interface = "wlp7s0"
+connection = "@HOME_WIFI_UUID@"
 network = "192.168.1.0/24"
 bind = "auto"
 port = 8765

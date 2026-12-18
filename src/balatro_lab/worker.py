@@ -155,6 +155,9 @@ def run_one(job, spec, monitor=None):
 
 
 def main(once=False):
+    if not once:
+        # PID 1 in a private PID namespace must explicitly handle termination.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     init()
     with (HOME / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

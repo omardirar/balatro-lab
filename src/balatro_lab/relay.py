@@ -89,6 +89,9 @@ if __name__ == "__main__":
     import uvicorn
 
     # Only activated via the Unix socket. Never bind an IP address.
+    from .netguard import constrain
+
+    constrain(connect=11434)
     listener = socket.socket(fileno=3)
     if listener.family != socket.AF_UNIX or os.environ.get("LAB_INFERENCE_SOCKET"):
         raise RuntimeError("Expected a private inference listener")

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,9 +81,25 @@ def install(components):
     if "lan" in components:
         config = CONFIG / "balatro-lab/lan.toml"
         config.parent.mkdir(exist_ok=True, parents=True, mode=0o700)
+        from balatro_lab.gateway import Network, profile
+
         if not config.exists():
+            template = (ROOT / "deploy/lan.toml").read_text()
+            uuid = profile(tomllib.loads(template)["interface"])
+            if not uuid:
+                raise RuntimeError(
+                    "Connect to home Wi-Fi before enrolling the LAN gateway"
+                )
+            parsed = Network.model_validate(
+                tomllib.loads(template.replace("@HOME_WIFI_UUID@", uuid))
+            )
+            if not parsed.address():
+                raise RuntimeError(
+                    "Active network does not match the configured subnet"
+                )
             with config.open("x") as f:
-                f.write((ROOT / "deploy/lan.toml").read_text())
+                f.write(template.replace("@HOME_WIFI_UUID@", uuid))
+        Network.model_validate(tomllib.loads(config.read_text()))
         if not (ROOT / "src/balatro_lab/gateway.py").exists():
             raise RuntimeError("Missing gateway")
     if "worker" in components and (ROOT / "data/research.db").exists():
