@@ -5,15 +5,20 @@ import json
 import math
 import statistics
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
 from importlib.metadata import version
-from itertools import combinations
+from itertools import batched, combinations
 
-from jackdaw.engine.actions import PlayHand, SwapJokersRight, encode_action
+from jackdaw.engine.actions import (
+    PlayHand,
+    SwapJokersRight,
+    decode_action,
+    encode_action,
+)
 
 from .arena import Arena
+from .containment import invoke
 from .search import decide
-from .store import HOME, ROOT, events, log
+from .store import HOME, ROOT, events, log, record_once
 
 PROTOCOL = "paired-v1"
 
@@ -42,7 +47,7 @@ def qualification():
     raise RuntimeError("Run scripts/qualify.py against this build before experiments")
 
 
-def play(args):
+def play(args, tape=None):
     spec, seed, program, model, collect = args
     arena = Arena(spec.deck, spec.stake, seed)
     net = None
@@ -59,8 +64,12 @@ def play(args):
     for _ in range(1800):
         if arena.done(spec.objective):
             break
-        act = decide(
-            arena.observe(), program, spec.objective, not swapped, net, examples
+        act = (
+            decode_action(tape[len(trace)])
+            if tape is not None
+            else decide(
+                arena.observe(), program, spec.objective, not swapped, net, examples
+            )
         )
         swapped = isinstance(act, SwapJokersRight)
         ante = arena.game.ante
@@ -93,11 +102,34 @@ def play(args):
 
 
 def batch(spec, items):
-    if spec.workers == 1:
-        yield from map(play, items)
-    else:
-        with ProcessPoolExecutor(spec.workers) as pool:
-            yield from pool.map(play, items)
+    """Model output, including tapes, is untrusted. A clean process replays every game."""
+    from .train import model_input
+
+    if not items:
+        return
+    models = {str(k): model_input(k) for k in {i[3] for i in items} if k}
+    entries = [
+        (sp.model_dump(), seed, p.model_dump(), model, collect)
+        for sp, seed, p, model, collect in items
+    ]
+    request = {"items": entries, "models": models, "workers": spec.workers}
+    outputs = zip(items, invoke("play", request), strict=True)
+    for chunk in batched(outputs, 16):
+        checks = []
+        for (sp, seed, _, _, collect), (game, examples) in chunk:
+            if (
+                game["seed"] != seed
+                or not 1 <= len(game["actions"]) <= 1800
+                or (not collect and examples is not None)
+            ):
+                raise ValueError("Compute returned an unexpected trajectory")
+            checks.append([sp.model_dump(), seed, game["actions"]])
+        for (_, (game, examples)), verified in zip(
+            chunk, invoke("verify", checks), strict=True
+        ):
+            if verified != game:
+                raise ValueError("Independent replay disagrees with game evidence")
+            yield verified, examples
 
 
 def wilson(w, n):
@@ -158,7 +190,7 @@ def evaluate(job, spec, base, trial, model=None, base_model=None):
     if split == "heldout" and (spec.games != 128 or spec.stake != 8):
         raise ValueError("Final protocol requires 128 games at stake 8")
     seedset = seeds(split, spec.games)
-    log(
+    record_once(
         job,
         "protocol",
         version=PROTOCOL,
@@ -200,5 +232,5 @@ def evaluate(job, spec, base, trial, model=None, base_model=None):
         previous["baseline", seed]["actions"] != previous["candidate", seed]["actions"]
         for seed in seedset
     )
-    log(job, "results", split=split, **results)
+    record_once(job, "results", split=split, **results)
     return results

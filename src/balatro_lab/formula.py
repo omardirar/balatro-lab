@@ -10,6 +10,13 @@ OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
 
 @lru_cache(128)
 def parse(text):
+    if (
+        not 1 <= len(text) <= 80
+        or not text.isascii()
+        or "#" in text
+        or not text.isprintable()
+    ):
+        raise ValueError("Invalid expression characters or length")
     try:
         body = ast.parse(text.strip(), mode="eval").body
     except SyntaxError as exc:

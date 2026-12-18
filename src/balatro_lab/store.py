@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -15,7 +16,7 @@ HOME = Path(os.environ.get("LAB_HOME", ROOT / "data")).resolve()
 
 
 class Spec(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     kind: Literal["cycle", "benchmark", "train", "final"] = "cycle"
     objective: Literal["gold", "endless"] = "gold"
     deck: Literal[
@@ -105,6 +106,19 @@ def log(job, kind, **data):
         return record(c, job, kind, data)
 
 
+def record_once(job, kind, **data):
+    """Crash recovery must agree with the evidence already on disk."""
+    with db() as c:
+        row = c.execute(
+            "select payload from events where job=? and kind=? order by id desc limit 1",
+            (job, kind),
+        ).fetchone()
+        if row is None:
+            record(c, job, kind, data)
+        elif json.loads(row[0]) != json.loads(json.dumps(data, allow_nan=False)):
+            raise ValueError(f"Recovered {kind} disagrees with recorded evidence")
+
+
 def events(job=None, kind=None, limit=100, before=None):
     with db() as c:
         rows = c.execute(
@@ -116,6 +130,15 @@ def events(job=None, kind=None, limit=100, before=None):
 
 
 def enqueue(c, spec):
+    if (
+        c.execute(
+            "select count(*) from jobs where status in ('queued','running')"
+        ).fetchone()[0]
+        >= 32
+    ):
+        raise ValueError("Queue full")
+    if shutil.disk_usage(HOME).free < 1024**3:
+        raise ValueError("Less than 1 GiB free. Research paused to protect evidence.")
     if (
         spec.after
         and not c.execute("select 1 from jobs where id=?", (spec.after,)).fetchone()

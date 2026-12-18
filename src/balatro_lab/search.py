@@ -28,7 +28,7 @@ from .formula import parse, scale
 class Rule(BaseModel):
     """A small editable policy language, evaluated without Python eval."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     when: Literal["early", "late", "poor", "rich", "always"]
     action: Literal[
         "joker", "planet", "pack", "voucher", "discard", "rental", "scaling"
@@ -44,7 +44,7 @@ class Rule(BaseModel):
 
 
 class Program(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     beam: int = Field(default=2, ge=1, le=6)
     samples: int = Field(default=2, ge=0, le=6)
     reserve: int = Field(default=3, ge=0, le=20)

@@ -1,10 +1,15 @@
-"""Distil search choices and estimate terminal outcomes. Never train on evaluation traces."""
+"""Host-controlled inputs and publication. Deserialization and fitting run in the sandbox."""
 
-import hashlib
+import base64
+import io
 import json
+import math
 import time
 from functools import lru_cache
+from pathlib import Path
 
+from .artifacts import MAX_DATA, MAX_MODEL, publish, read_verified, sha
+from .containment import GPU_NODES, invoke
 from .evaluate import batch, seeds
 from .store import HOME, events, log
 
@@ -17,46 +22,147 @@ def network():
     )
 
 
-def dataset(job, spec, teacher):
-    path = HOME / f"train-{job}.json"
-    if not path.exists():
-        seedset = seeds("training", spec.games)
-        items = [(spec, s, teacher, None, True) for s in seedset]
-        rows = []
-        for i, (game, choices) in enumerate(batch(spec, items)):
-            target = (
-                float(game["won"])
-                if spec.objective == "gold"
-                else min(1, game["ante"] / 16)
-            )
-            rows.extend((xs, label, target) for xs, label in choices)
-            log(job, "selfplay", game=game, progress=(i + 1) / spec.games)
-        tmp = path.with_suffix(".part")
-        tmp.write_text(json.dumps(rows))
-        tmp.replace(path)
-    content = path.read_bytes()
-    rows = json.loads(content)
-    log(
-        job,
-        "dataset",
-        name=path.name,
-        sha256=hashlib.sha256(content).hexdigest(),
-        decisions=len(rows),
-    )
+def validate_rows(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 230400:
+        raise ValueError("Invalid training rows")
+    for xs, label, target in rows:
+        if (
+            not isinstance(xs, list)
+            or not 1 <= len(xs) <= 9
+            or type(label) is not int
+            or not 0 <= label < len(xs)
+        ):
+            raise ValueError("Invalid training choices")
+        if type(target) not in (int, float) or not 0 <= target <= 1:
+            raise ValueError("Invalid value label")
+        for x in xs:
+            if (
+                not isinstance(x, list)
+                or len(x) != 10
+                or any(
+                    type(v) not in (float, int) or not math.isfinite(v) or abs(v) > 1e12
+                    for v in x
+                )
+            ):
+                raise ValueError("Invalid training features")
     return rows
 
 
-def load_checkpoint(row, device):
-    import torch
+def dataset(job, spec, teacher):
+    path = HOME / f"train-{job}.json"
+    previous = events(job, "dataset", 1)
+    if previous:
+        return validate_rows(
+            json.loads(read_verified(HOME, job, previous[0]["payload"], model=False))
+        )
+    # Reproduce interrupted data generation, but never re-append completed games.
+    recorded = {
+        e["payload"]["game"]["seed"]: e["payload"]["game"]
+        for e in events(job, "selfplay", 128)
+    }
+    items = [(spec, s, teacher, None, True) for s in seeds("training", spec.games)]
+    rows = []
+    for i, (game, choices) in enumerate(batch(spec, items)):
+        target = (
+            float(game["won"])
+            if spec.objective == "gold"
+            else min(1, game["ante"] / 16)
+        )
+        rows.extend((xs, label, target) for xs, label in choices)
+        if game["seed"] not in recorded:
+            log(job, "selfplay", game=game, progress=(i + 1) / spec.games)
+        elif json.loads(json.dumps(game)) != recorded[game["seed"]]:
+            raise ValueError("Interrupted self-play changed during recovery")
+    validate_rows(rows)
+    content = json.dumps(rows, allow_nan=False, separators=(",", ":")).encode()
+    if len(content) > MAX_DATA:
+        raise ValueError("Dataset exceeds budget")
+    if path.exists():
+        read_verified(
+            HOME, job, {"name": path.name, "sha256": sha(content)}, model=False
+        )
+    else:
+        publish(path, content)
+    log(job, "dataset", name=path.name, sha256=sha(content), decisions=len(rows))
+    return rows
 
-    path = HOME / row["name"]
-    if hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
-        raise ValueError("Damaged checkpoint")
-    return torch.load(path, map_location=device, weights_only=True)
+
+def model_input(job):
+    record = events(job, "model", 1)[0]["payload"]
+    return base64.b64encode(read_verified(HOME, job, record)).decode()
 
 
 def train(job, spec, teacher):
     rows = dataset(job, spec, teacher)
+    checkpoints = events(job, "checkpoint", 1)
+    start = 0
+    saved = None
+    if checkpoints:
+        row = checkpoints[0]["payload"]
+        saved = base64.b64encode(read_verified(HOME, job, row)).decode()
+        start = row["epoch"]
+        if start < spec.epochs:
+            log(job, "resumed", epoch=start)
+    request = {"rows": rows, "spec": spec.model_dump(), "saved": saved, "start": start}
+    if start < spec.epochs:
+        gpu = spec.device == "cuda" or (
+            spec.device == "auto"
+            and all((Path("/dev") / p).exists() for p in GPU_NODES)
+        )
+        for entry in invoke("fit", request, gpu=gpu):
+            epoch = entry["epoch"]
+            if type(epoch) is not int or epoch != start + 1 or epoch > spec.epochs:
+                raise ValueError("Bad epoch sequence")
+            device = entry["device"]
+            if device not in ("cpu", "cuda") or spec.device not in ("auto", device):
+                raise ValueError("Unexpected device")
+            losses = [entry["policy"], entry["value"]]
+            if not all(
+                type(x) is float and math.isfinite(x) and x >= 0 for x in losses
+            ):
+                raise ValueError("Invalid losses")
+            raw = base64.b64decode(entry["weights"], validate=True)
+            if not 0 < len(raw) <= MAX_MODEL:
+                raise ValueError("Invalid checkpoint size")
+            path = HOME / f"model-{job}-{epoch}-{time.time_ns()}.pt"
+            publish(path, raw)
+            log(
+                job,
+                "checkpoint",
+                name=path.name,
+                sha256=sha(raw),
+                device=device,
+                epoch=epoch,
+                policy=losses[0],
+                value=losses[1],
+                progress=epoch / spec.epochs,
+            )
+            start = epoch
+    if start != spec.epochs:
+        raise RuntimeError("Incomplete training run")
+    if not events(job, "model", 1):
+        log(
+            job,
+            "model",
+            objective=spec.objective,
+            teacher=teacher.model_dump(),
+            **events(job, "checkpoint", 1)[0]["payload"],
+        )
+    return job
+
+
+def load_checkpoint(raw, device):
+    import torch
+
+    return torch.load(
+        io.BytesIO(base64.b64decode(raw, validate=True)),
+        map_location=device,
+        weights_only=True,
+    )
+
+
+def fit(spec, rows, start, saved):
+    """Executed by compute.py only. The host does not load a candidate checkpoint."""
     import torch
     from torch.nn import functional as F
 
@@ -73,14 +179,12 @@ def train(job, spec, teacher):
         torch.cuda.set_per_process_memory_fraction(0.20)
     net = network().to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=spec.lr)
-    start = 0
-    checkpoints = events(job, "checkpoint", 1)
-    if checkpoints:
-        saved = load_checkpoint(checkpoints[0]["payload"], device)
-        net.load_state_dict(saved["weights"])
-        opt.load_state_dict(saved["optimizer"])
-        start = saved["epoch"]
-        log(job, "resumed", epoch=start)
+    if saved:
+        checkpoint = load_checkpoint(saved, device)
+        if checkpoint["epoch"] != start:
+            raise ValueError("Mismatched checkpoint epoch")
+        net.load_state_dict(checkpoint["weights"])
+        opt.load_state_dict(checkpoint["optimizer"])
     lengths = torch.tensor([len(x) for x, _, _ in rows], device=device)
     width = int(lengths.max())
     x = torch.tensor(
@@ -98,8 +202,7 @@ def train(job, spec, teacher):
         opt.zero_grad()
         (policy + value).backward()
         opt.step()
-        path = HOME / f"model-{job}-{epoch}-{time.time_ns()}.pt"
-        tmp = path.with_suffix(".part")
+        tmp = io.BytesIO()
         torch.save(
             {
                 "weights": net.state_dict(),
@@ -108,27 +211,17 @@ def train(job, spec, teacher):
             },
             tmp,
         )
-        tmp.replace(path)
-        log(
-            job,
-            "checkpoint",
-            name=path.name,
-            sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-            device=device,
-            epoch=epoch,
-            policy=policy.item(),
-            value=value.item(),
-            progress=epoch / spec.epochs,
-        )
-    if not events(job, "model", 1):
-        log(
-            job,
-            "model",
-            objective=spec.objective,
-            teacher=teacher.model_dump(),
-            **events(job, "checkpoint", 1)[0]["payload"],
-        )
-    return job
+        yield {
+            "weights": base64.b64encode(tmp.getvalue()).decode(),
+            "device": device,
+            "epoch": epoch,
+            "policy": policy.item(),
+            "value": value.item(),
+        }
+
+
+# Populated only within the disposable compute process, before its CPU pool forks.
+INPUT_MODELS = {}
 
 
 @lru_cache(4)
@@ -137,9 +230,7 @@ def predictor(job):
 
     torch.set_num_threads(1)
     net = network()
-    net.load_state_dict(
-        load_checkpoint(events(job, "model", 1)[0]["payload"], "cpu")["weights"]
-    )
+    net.load_state_dict(load_checkpoint(INPUT_MODELS[job], "cpu")["weights"])
     net.eval()
 
     @torch.inference_mode()
@@ -148,3 +239,9 @@ def predictor(job):
         return (output[:, 0].softmax(0) + output[:, 1].sigmoid()).tolist()
 
     return score
+
+
+def score_model(job, rows):
+    from .containment import single
+
+    return single("score", {"weights": model_input(job), "rows": rows})

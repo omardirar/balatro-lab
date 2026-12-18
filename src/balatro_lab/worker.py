@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -32,17 +33,25 @@ def refill():
                 "select max(created) from events where kind in ('done','failed','cancelled','schedule')"
             ).fetchone()[0]
             if time.time() >= (last or 0) + spec.delay:
-                enqueue(c, spec.model_copy(update={"delay": 0}))
+                try:
+                    enqueue(c, spec.model_copy(update={"delay": 0}))
+                except ValueError as exc:
+                    record(c, None, "paused", {"error": str(exc)})
+                    c.execute("update control set schedule=null")
 
 
 def run_one(job, spec):
     path = HOME / f"worker-{job}.log"
     started = time.monotonic()
     error = None
-    with path.open("a") as out:
+    peak = 0
+    consumed = resource.getrusage(resource.RUSAGE_CHILDREN)
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a") as out:
         child = subprocess.Popen(
             [
                 sys.executable,
+                "-IB",
                 "-m",
                 "balatro_lab.scientist",
                 str(job),
@@ -53,7 +62,14 @@ def run_one(job, spec):
             stdout=out,
             stderr=out,
             env={
-                **os.environ,
+                **{
+                    k: os.environ[k]
+                    for k in ("LAB_INFERENCE_SOCKET", "LAB_REVISION")
+                    if k in os.environ
+                },
+                "PATH": "/usr/bin",
+                "LANG": "C.UTF-8",
+                "LAB_HOME": str(HOME),
                 "OMP_NUM_THREADS": "1",
                 "MKL_NUM_THREADS": "1",
                 "OPENBLAS_NUM_THREADS": "1",
@@ -84,15 +100,16 @@ def run_one(job, spec):
                     error = "Exceeded wall time"
                 try:
                     p = psutil.Process(child.pid)
-                    if (
+                    peak = max(
+                        peak,
                         sum(
                             x.memory_info().rss
                             for x in [p, *p.children(recursive=True)]
-                        )
-                        > 16 * 1024**3
-                    ):
+                        ),
+                    )
+                    if peak > 16 * 1024**3:
                         error = "Exceeded 16 GiB RSS budget"
-                except psutil.NoSuchProcess:
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
                 if error:
                     break
@@ -107,10 +124,26 @@ def run_one(job, spec):
         row = c.execute("select * from jobs where id=?", (job,)).fetchone()
         if row["status"] != "running":
             return
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        record(
+            c,
+            job,
+            "usage",
+            {
+                "seconds": time.monotonic() - started,
+                "peak_sampled_rss": peak or None,
+                "cpu_seconds": usage.ru_utime
+                + usage.ru_stime
+                - consumed.ru_utime
+                - consumed.ru_stime,
+                "attempt": row["attempt"],
+            },
+        )
         if child.returncode or error:
-            fail(
-                c, row, error or path.read_text()[-3000:] or f"Exit {child.returncode}"
-            )
+            with path.open("rb") as source:
+                source.seek(max(0, path.stat().st_size - 3000))
+                tail = source.read(3000).decode(errors="replace")
+            fail(c, row, error or tail or f"Exit {child.returncode}")
             if row["attempt"] > spec.retries and spec.kind == "cycle":
                 c.execute("update control set schedule=null")
         else:
@@ -126,9 +159,15 @@ def main(once=False):
             for row in c.execute("""select json_extract(payload,'$.pid'),json_extract(payload,'$.start')
             from events join jobs on jobs.id=events.job where kind='process' and jobs.status in ('running','cancelled')"""):
                 try:
-                    if psutil.Process(row[0]).create_time() == row[1]:
+                    proc = psutil.Process(row[0])
+                    if (
+                        proc.create_time() == row[1]
+                        and proc.uids().real == os.getuid()
+                        and os.getpgid(proc.pid) == proc.pid
+                        and "balatro_lab.scientist" in proc.cmdline()
+                    ):
                         os.killpg(row[0], signal.SIGKILL)
-                except (psutil.NoSuchProcess, ProcessLookupError):
+                except (psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
                     pass
         recover()
         while True:

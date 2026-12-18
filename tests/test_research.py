@@ -1,7 +1,7 @@
 from balatro_lab import store as s
 from balatro_lab.evaluate import compare, play, seeds, wilson
 from balatro_lab.search import Program
-from balatro_lab.train import predictor, train
+from balatro_lab.train import score_model, train
 
 
 def test_splits():
@@ -51,8 +51,7 @@ def test_resume_training(tmp_path, monkeypatch):
     train(job, spec, Program(samples=0))
     assert s.events(job, "resumed")[0]["payload"]["epoch"] == 1
     assert len(s.events(job, "checkpoint")) == 2
-    assert len(predictor(job)([[1] * 10])) == 1
-    predictor.cache_clear()
+    assert len(score_model(job, [[1] * 10])) == 1
 
 
 def test_rule_interpreter():
