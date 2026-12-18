@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("LAB_HOME", ROOT / "data")).resolve()
@@ -47,6 +47,14 @@ class Spec(BaseModel):
     delay: int = Field(0, ge=0, le=86400)
     retries: int = Field(1, ge=0, le=3)
     timeout: int = Field(1800, ge=30, le=86400)
+
+    @model_validator(mode="after")
+    def protocol(self):
+        if self.kind == "final" and (self.games != 128 or self.stake != 8):
+            raise ValueError("Final requires 128 games at stake 8")
+        if self.kind in ("train", "cycle") and self.model is not None:
+            raise ValueError("Use benchmark to evaluate a model")
+        return self
 
 
 @contextmanager

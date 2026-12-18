@@ -99,6 +99,7 @@ def monitor():
     return {
         "worker": time.time() - control["heartbeat"] < 8,
         "autonomy": bool(control["schedule"]),
+        "schedule": json.loads(control["schedule"]) if control["schedule"] else None,
         "agent": MODEL,
         "cpu": psutil.cpu_percent(interval=0.08),
         "ram": psutil.virtual_memory().percent,

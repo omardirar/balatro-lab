@@ -7,7 +7,7 @@ import sys
 from importlib.metadata import version
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .evaluate import evaluate, qualification
 from .ollama import ask
@@ -16,7 +16,18 @@ from .store import ROOT, Spec, db, events, log
 from .train import train
 
 
-class Proposal(BaseModel):
+class ScientificText(BaseModel):
+    @field_validator("*", check_fields=False)
+    @classmethod
+    def check_mechanics(cls, value):
+        if isinstance(value, str) and "gold joker" in value.lower().replace("'", ""):
+            raise ValueError(
+                "Gold Stake is a difficulty. Refer to the actual rule action and condition."
+            )
+        return value
+
+
+class Proposal(ScientificText):
     model_config = ConfigDict(extra="forbid")
     hypothesis: str = Field(min_length=8, max_length=600)
     tool: Literal["compare", "train_and_compare"]
@@ -26,8 +37,8 @@ class Proposal(BaseModel):
     rules: list[Rule] = Field(min_length=1, max_length=5)
 
 
-class Review(BaseModel):
-    conclusion: str = Field(min_length=5, max_length=1000)
+class Review(ScientificText):
+    conclusion: str = Field(min_length=60, max_length=1000)
     next_hypothesis: str = Field(min_length=5, max_length=600)
 
 
@@ -103,6 +114,8 @@ def run(job, spec):
     baseline = (
         Program.model_validate(current["program"]) if current else Program(samples=0)
     )
+    if spec.kind == "cycle" and not current:
+        baseline = Program()
     candidate = Program()
     model = spec.model
     if model:
@@ -116,13 +129,16 @@ def run(job, spec):
         model = train(job, spec, candidate)
     if spec.kind == "cycle":
         docs = (ROOT / "docs/ARCHITECTURE.md").read_text()[:2200]
+        prior = memory[0]["next_hypothesis"] if memory else ""
+        if "gold joker" in prior.lower().replace("'", ""):
+            prior = ""
         prompt = f"""You are the local Balatro scientist. Propose one testable rule program for {key}.
 Gold maximizes win probability through ante 8. Endless maximizes terminal ante. Compare paired development games only.
 You can compare or train_and_compare a neural reranker. samples=0 is greedy, higher values average hypothetical draws. beam limits top play branches. reserve is dollars protected after first Joker. Write rules as conditional additive utilities. Positive weights encourage purchases or discards. Scaling means scaling jokers. Negative rental discourages rental purchases. Each rule may include a formula string multiplying weight. Write arithmetic using only ante, cash, hands, discards, jokers (count), constants up to 20 and + - * parentheses or binary min/max. Example "1 - 0.1 * ante". The utility adjustment is clamped to [-5,5]. Gold is a difficulty level, not a Joker. Discard weights only matter with samples above zero. Compare a single change where possible. Do not claim a result.
 Architecture: {docs}
 Incumbent: {baseline.model_dump_json()}
 Observed results and rules, newest first: {json.dumps([{k: m[k] for k in ("program", "results", "retained", "model")} for m in memory[:4]])}
-Check the prior idea against these facts. Gold Stake adds rental stickers. Discarding does not generally cost money. Test a concrete change in an observable. Never refer to Gold jokers or unseen information. Prior idea (unverified): {memory[0]["next_hypothesis"] if memory else "none"}"""
+Check the prior idea against these facts. Gold Stake adds rental stickers. Discarding does not generally cost money. Test a concrete change in an observable. Describe only the action and condition specified in the executable rule. State which metric you expect to change. Prior idea (unverified): {prior or "none"}"""
         plan = Proposal.model_validate(
             once(job, "proposal", lambda: ask(job, prompt, Proposal).model_dump())
         )
@@ -147,7 +163,7 @@ Hypothesis: {plan.hypothesis}
 Executed policy: {candidate.model_dump_json()} with model {model}. Baseline: {baseline.model_dump_json()} with model {base_model}.
 Results: {json.dumps(results)}
 Account for confounding differences and flag any mismatch with the stated hypothesis. Gold is the stake, not a Joker.
-Use the stated primary metric. A tie or non-significant change cannot establish superiority. Mention weaknesses. No held-out claim.""",
+State both measured outcomes numerically and explain the decision in at least two sentences. Use the stated primary metric. A tie or non-significant change cannot establish superiority. Mention weaknesses. No held-out claim.""",
             Review,
         )
         log(

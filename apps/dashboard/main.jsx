@@ -41,16 +41,16 @@ function App(){
  function field(key,label,values){return <label>{label}<select value={form[key]} onChange={e=>change({...form,[key]:key==='stake'?Number(e.target.value):e.target.value})}>{values.map((v,i)=><option key={v} value={key==='stake'?i+1:v}>{v}</option>)}</select></label>}
  const finding=d?.findings.find(e=>e.job===id)?.payload
  const result=d?.results.find(e=>e.job===id)?.payload
- return <main><header className="spread"><div><h1><em>♠</em> Balatro Lab</h1><small>Local research console</small></div><div className="right"><strong>{d?.worker?'● Worker online':'○ Worker offline'}</strong><div>{d?.agent} · {d?.autonomy?'Continuous':'Manual queue'}</div></div></header>
+ return <main><header className="spread"><div><h1><em>♠</em> Balatro Lab</h1><small>Local research console</small></div><div className="right"><strong>{d?.worker?'● Worker online':'○ Worker offline'}</strong><div>{d?.agent} · {d?.autonomy?'Continuous · '+d.schedule.delay+'s idle interval':'Manual queue'}</div></div></header>
  {error&&<p className="error" onClick={()=>err('')}>{error}</p>}
  {d&&<><section className="meters"><Meter label="CPU" value={d.cpu}/><Meter label="Memory" value={d.ram}/><Meter label="GPU" value={d.gpu}/><Meter label="VRAM" value={100*d.used/(d.total||1)} text={d.total?fmt(d.used/1024)+' / '+fmt(d.total/1024)+' GB':'—'}/></section>
  <section className="controls">{field('kind','Task',['cycle','benchmark','train'])}{field('objective','Objective',['gold','endless'])}{field('deck','Deck',decks)}{field('stake','Stake',stakes)}
  <label>Games<input min="2" max="128" type="number" value={form.games} onChange={e=>change({...form,games:Number(e.target.value)})}/></label>
  <button disabled={busy} onClick={()=>send('jobs',form)}>Queue job</button>
- <button className="alt" disabled={busy} onClick={()=>send('autonomy',d.autonomy?null:{...form,kind:'cycle'})}>{d.autonomy?'Pause cycles':'Start cycles'}</button></section>
+ <button className="alt" disabled={busy} onClick={()=>send('autonomy',d.autonomy?null:{...form,kind:'cycle',delay:60})}>{d.autonomy?'Pause cycles':'Start cycles'}</button></section>
  <article><aside><section><h2>Experiments</h2><div className="scroll">{d.jobs.map(j=><button className={'job '+(id===j.id?'active':'')} key={j.id} onClick={()=>pick(j.id)}><div className="spread"><b>#{j.id} · {j.spec.kind}</b><strong>{j.status}</strong></div><small>{j.spec.deck} · {stakes[j.spec.stake-1]} · {j.spec.objective}</small>
  {j.status==='running'&&<div>{j.latest.stage} <progress value={j.latest.progress??undefined}/></div>}</button>)}</div></section>
- <section><h2>Model registry</h2>{d.models.map(m=><div key={m.id} className="model"><div>#{m.job} · {m.payload.objective} · {m.payload.device}</div><small>{m.payload.sha256.slice(0,12)} · {m.payload.epoch} epochs</small><button className="alt" disabled={busy} onClick={()=>send('models/'+m.job+'/evaluate',{...form,objective:m.payload.objective})}>Evaluate</button></div>)}</section></aside>
+ <section><h2>Model registry</h2>{d.models.map(m=><div key={m.id} className="model"><div>#{m.job} · {m.payload.objective} · {m.payload.device}</div><small>{m.payload.sha256.slice(0,12)} · {m.payload.epoch} epochs</small><button className="alt" disabled={busy} onClick={()=>send('models/'+m.job+'/evaluate',{...form,kind:'benchmark',objective:m.payload.objective})}>Evaluate</button></div>)}</section></aside>
  <div>{job?<><section><div className="spread"><h2>Run #{id} · {job.spec.deck} deck / {stakes[job.spec.stake-1]} stake</h2>{['queued','running'].includes(job.status)&&<button className="alt" onClick={()=>send('jobs/'+id+'/stop',{})}>Stop job</button>}</div>
  {finding&&<><h3>Hypothesis · {finding.retained?'Retained':'Inactive'}</h3><p>{finding.hypothesis}</p><h3>Qwen review</h3><p>{finding.conclusion}</p><h3>Next proposal</h3><p>{finding.next_hypothesis}</p></>}
  <Compare r={result}/><Plot events={events.filter(e=>e.job===id)}/></section>

@@ -27,7 +27,12 @@ def refill():
         ).fetchone()
         schedule = c.execute("select schedule from control").fetchone()[0]
         if schedule and not active:
-            enqueue(c, Spec.model_validate_json(schedule))
+            spec = Spec.model_validate_json(schedule)
+            last = c.execute(
+                "select max(created) from events where kind in ('done','failed','cancelled','schedule')"
+            ).fetchone()[0]
+            if time.time() >= (last or 0) + spec.delay:
+                enqueue(c, spec.model_copy(update={"delay": 0}))
 
 
 def run_one(job, spec):
