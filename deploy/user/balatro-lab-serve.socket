@@ -1,0 +1,9 @@
+[Unit]
+Description=Balatro Lab · loopback and dashboard sockets
+
+[Socket]
+ListenStream=127.0.0.1:8765
+ListenStream=%t/balatro-lab/console.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes

@@ -1,0 +1,176 @@
+"""Render and install the native systemd user services on the local workstation."""
+
+import argparse
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = ROOT / "deploy/user"
+CONFIG = Path.home() / ".config"
+UNITS = CONFIG / "systemd/user"
+RUNTIME = Path(f"/run/user/{os.getuid()}/systemd/user")
+LABEL = "# Managed by Balatro Lab scripts/services.py\n"
+NAMES = {
+    "worker": ["inference.socket", "inference.service", "worker.service"],
+    "local": ["inference.socket", "inference.service", "serve.socket", "serve.service"],
+    "lan": ["lan.service"],
+}
+
+
+def checked(*args):
+    return subprocess.run(
+        args, check=True, text=True, capture_output=True
+    ).stdout.strip()
+
+
+def systemctl(*args):
+    subprocess.run(["systemctl", "--user", *args], check=True)
+
+
+def filename(name):
+    return "balatro-lab-" + name
+
+
+def render(name):
+    for path in (ROOT, Path(sys.base_prefix)):
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(path)):
+            raise ValueError(
+                "Service paths must be absolute and contain plain characters"
+            )
+    if sys.version_info[:2] != (3, 12) or Path(sys.prefix) != ROOT / ".venv":
+        raise ValueError("Run .venv/bin/python scripts/services.py")
+    rev = checked("git", "-C", str(ROOT), "rev-parse", "HEAD")
+    template = (TEMPLATES / filename(name)).read_text()
+    return LABEL + template.replace(
+        "@BASE@", (TEMPLATES / "base.conf").read_text()
+    ).replace("@WEB@", (TEMPLATES / "web.conf").read_text()).replace(
+        "@ROOT@", str(ROOT)
+    ).replace("@PYTHON@", str(Path(sys.base_prefix).parent)).replace("@REV@", rev)
+
+
+def write(path, text):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    if path.is_symlink() or (path.exists() and not path.read_text().startswith(LABEL)):
+        raise RuntimeError(f"Refusing to overwrite an unmanaged unit at {path}")
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+        f.write(text)
+        temp = f.name
+    os.replace(temp, path)
+
+
+def verify():
+    with tempfile.TemporaryDirectory() as folder:
+        paths = []
+        for name in sorted({n for ns in NAMES.values() for n in ns}):
+            path = Path(folder) / filename(name)
+            write(path, render(name))
+            paths.append(path)
+        subprocess.run(["systemd-analyze", "--user", "verify", *paths], check=True)
+
+
+def install(components):
+    modules = list(dict.fromkeys(n for k in components for n in NAMES[k]))
+    if "lan" in components:
+        config = CONFIG / "balatro-lab/lan.toml"
+        config.parent.mkdir(exist_ok=True, parents=True, mode=0o700)
+        if not config.exists():
+            with config.open("x") as f:
+                f.write((ROOT / "deploy/lan.toml").read_text())
+        if not (ROOT / "src/balatro_lab/gateway.py").exists():
+            raise RuntimeError("Missing gateway")
+    if "worker" in components and (ROOT / "data/research.db").exists():
+        with sqlite3.connect(f"file:{ROOT}/data/research.db?mode=ro", uri=True) as con:
+            if con.execute("select 1 from jobs where status='running'").fetchone():
+                raise RuntimeError("An experiment is running. Deploy after completion.")
+    changed = []
+    for name in modules:
+        path = UNITS / filename(name)
+        unit = render(name)
+        if not path.exists() or path.read_text() != unit:
+            write(path, unit)
+            changed.append(name)
+    for name in ("worker.service", "serve.service"):
+        if name in modules:
+            transient = checked(
+                "systemctl",
+                "--user",
+                "show",
+                "-p",
+                "Transient",
+                "--value",
+                filename(name),
+            )
+            if transient == "yes":
+                systemctl("stop", filename(name))
+    systemctl("daemon-reload")
+    if "inference.socket" in modules:
+        systemctl("start", filename("inference.socket"))
+        if "inference.service" in changed:
+            systemctl("try-restart", filename("inference.service"))
+    for component in components:
+        target = filename(NAMES[component][-1])
+        systemctl("enable", target)
+        systemctl("restart", target)
+        systemctl("is-active", target)
+
+
+def probe(cycle):
+    from balatro_lab.evaluate import qualification
+
+    for name in ("inference.socket", "inference.service"):
+        write(UNITS / filename(name), render(name))
+    systemctl("daemon-reload")
+    systemctl("start", filename("inference.socket"))
+    # Namespace, mounts and cgroup settings match the worker, but use a separate ledger.
+    work = ROOT / "data" / f"probe-{time.time_ns()}"
+    work.mkdir(mode=0o700)
+    report = qualification()
+    shutil.copyfile(ROOT / "data" / report, work / report)
+    name = filename("probe.service")
+    template = render("worker.service").split("[Install]")[0]
+    text = (
+        template.replace("Restart=on-failure", "Restart=no")
+        .replace("Type=exec", "Type=oneshot")
+        .replace(
+            "balatro_lab.worker",
+            "balatro_lab.diagnostics" + (" --cycle" if cycle else ""),
+        )
+        .replace(f"LAB_HOME={ROOT}/data ", f"LAB_HOME={work} ")
+        + "\nTimeoutStartSec=600\n"
+    )
+    write(RUNTIME / name, text)
+    systemctl("daemon-reload")
+    print("Test output:", work, flush=True)
+    try:
+        systemctl("start", name)
+    finally:
+        subprocess.run(
+            ["journalctl", "--user-unit", name, "--no-pager", "-n", "18", "-o", "cat"],
+            check=False,
+        )
+        (RUNTIME / name).unlink()
+        systemctl("daemon-reload")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["verify", "install", "probe"])
+    parser.add_argument("--component", choices=list(NAMES), action="append")
+    parser.add_argument(
+        "--cycle",
+        action="store_true",
+        help="Include a real local Qwen cycle in the separate probe ledger",
+    )
+    args = parser.parse_args()
+    verify()
+    if args.action == "install":
+        install(args.component or ["worker", "local"])
+    if args.action == "probe":
+        probe(args.cycle)

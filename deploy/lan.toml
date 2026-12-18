@@ -1,0 +1,10 @@
+# Follow a single DHCP address in this home IPv4 subnet. Set bind to a specific
+# assigned address to pin it. A missing or ambiguous interface stops the listener.
+interface = "wlp7s0"
+network = "192.168.1.0/24"
+bind = "auto"
+port = 8765
+# Existing Newt host. Only this peer can present a public HTTPS Host.
+connector = "192.168.1.131"
+# Set to the public DNS name after creating the Pangolin resource for tighter Host checking.
+public_host = ""

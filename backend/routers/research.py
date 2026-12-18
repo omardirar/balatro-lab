@@ -1,11 +1,11 @@
 import json
-import subprocess
 import time
 
 import psutil
 from fastapi import APIRouter, HTTPException, Query
 
 from balatro_lab import store as s
+from balatro_lab.health import gpu_status, latest
 from balatro_lab.ollama import MODEL
 from balatro_lab.worker import schedule
 
@@ -78,24 +78,7 @@ def jobs(before: int | None = None):
 def monitor():
     with s.db() as c:
         control = c.execute("select * from control").fetchone()
-    try:
-        gpu, used, total = map(
-            int,
-            subprocess.check_output(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=utilization.gpu,memory.used,memory.total",
-                    "--format=csv,noheader,nounits",
-                ],
-                text=True,
-                timeout=2,
-                stderr=subprocess.DEVNULL,
-            )
-            .splitlines()[0]
-            .split(","),
-        )
-    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
-        gpu = used = total = None
+    sample = latest() or gpu_status()
     return {
         "worker": time.time() - control["heartbeat"] < 8,
         "autonomy": bool(control["schedule"]),
@@ -103,9 +86,9 @@ def monitor():
         "agent": MODEL,
         "cpu": psutil.cpu_percent(interval=0.08),
         "ram": psutil.virtual_memory().percent,
-        "gpu": gpu,
-        "used": used,
-        "total": total,
+        "gpu": sample.get("gpu"),
+        "used": sample.get("used"),
+        "total": sample.get("total"),
         "jobs": jobs(),
         "models": models(),
         "results": s.events(kind="results", limit=50),

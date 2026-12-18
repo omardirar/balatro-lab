@@ -1,0 +1,8 @@
+[Unit]
+Description=Balatro Lab · local Qwen socket
+
+[Socket]
+ListenStream=%t/balatro-lab/inference.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes

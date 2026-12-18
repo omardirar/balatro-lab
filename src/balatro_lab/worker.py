@@ -10,6 +10,7 @@ import time
 
 import psutil
 
+from .health import Monitor
 from .store import HOME, ROOT, Spec, claim, db, enqueue, fail, init, record, recover
 
 
@@ -40,7 +41,7 @@ def refill():
                     c.execute("update control set schedule=null")
 
 
-def run_one(job, spec):
+def run_one(job, spec, monitor=None):
     path = HOME / f"worker-{job}.log"
     started = time.monotonic()
     error = None
@@ -87,6 +88,8 @@ def run_one(job, spec):
                     },
                 )
             while child.poll() is None:
+                if monitor:
+                    monitor.update()
                 with db() as c:
                     c.execute("update control set heartbeat=?", (time.time(),))
                     if (
@@ -170,11 +173,14 @@ def main(once=False):
                 except (psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
                     pass
         recover()
+        monitor = None if once else Monitor()
         while True:
+            if monitor:
+                monitor.update()
             refill()
             task = claim()
             if task:
-                run_one(*task)
+                run_one(*task, monitor=monitor)
             elif not once:
                 time.sleep(1)
             if once:

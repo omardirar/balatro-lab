@@ -1,0 +1,19 @@
+[Unit]
+Description=Balatro Lab · loopback API and bounded dashboard API
+Requires=balatro-lab-serve.socket balatro-lab-inference.socket
+After=balatro-lab-serve.socket balatro-lab-inference.socket
+PartOf=balatro-lab-serve.socket balatro-lab-inference.socket
+
+@BASE@
+@WEB@
+[Service]
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+BindReadOnlyPaths=@ROOT@/apps/dashboard/dist @ROOT@/backend/app @ROOT@/backend/models @ROOT@/backend/routers %t/balatro-lab/inference.sock
+BindPaths=@ROOT@/data
+ReadWritePaths=@ROOT@/data
+MemoryMax=1536M
+ExecStart=/usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 HOME=/tmp LAB_HOME=@ROOT@/data LAB_INFERENCE_SOCKET=%t/balatro-lab/inference.sock @ROOT@/.venv/bin/python -IB -m balatro_lab.server
+
+[Install]
+WantedBy=default.target
