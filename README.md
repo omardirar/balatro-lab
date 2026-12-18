@@ -1,6 +1,6 @@
 # Balatro Lab
 
-A local experimental research system for Balatro 1.0.1o. Open [the console](http://127.0.0.1:8765/lab/) on the host. The player is still weak. See [verification](docs/VERIFICATION_REPORT.md) before interpreting results.
+A local experimental research system for Balatro 1.0.1o. Open [the console](http://127.0.0.1:8765/lab/) on the host. The dashboard is responsive for mobile browsers and exposes only a bounded operator API. The player is still weak. See [verification](docs/VERIFICATION_REPORT.md) before interpreting results.
 
 ## Run from this checkout
 
@@ -30,6 +30,26 @@ systemctl --user stop balatro-lab-worker balatro-lab-serve
 ```
 
 Each submit command prints a job ID. Without systemd, run `.venv/bin/balatro-lab worker` and `.venv/bin/balatro-lab serve` in separate terminals. Run one worker only. After source changes, stop services when idle, rebuild the UI if needed, requalify engine changes and restart. The transient units expire when the user manager exits. They do not install boot services.
+
+## Home LAN and Pangolin access
+
+The loopback service does not listen on a public interface. To enable the separate, restricted Wi-Fi gateway, run:
+
+```bash
+.venv/bin/python scripts/services.py install --component lan
+```
+
+This enrolls the active NetworkManager profile for `wlp7s0`, follows its assigned IPv4 address, and enables a user service bound to `192.168.1.0/24` on port `8765`. Keep a DHCP reservation for the workstation or configure a stable local DNS target on the Newt host. The gateway stops serving if the configured interface or subnet changes.
+
+Create the Pangolin resource yourself through the existing Newt connector on `cherry` (`192.168.1.131`), targeting the workstation's LAN address on TCP port `8765`. Preserve the resource's public Host header. Do not forward a router port or expose the workstation's WAN/IPv6 address. After you know the public hostname, set `public_host` in `~/.config/balatro-lab/lan.toml` to that exact DNS name and rerun the install command to pin Host validation.
+
+Pangolin supplies remote authentication. Direct home LAN access bypasses Pangolin and permits every client in the configured subnet to inspect the dashboard and use its controls. The final LAN hop is HTTP. The prior firewall audit found UFW enabled with a default-deny input policy and no dashboard rule. If that is still current, allow only this route:
+
+```bash
+sudo ufw allow in on wlp7s0 from 192.168.1.0/24 to 192.168.1.214 port 8765 proto tcp
+```
+
+See [deployment design](docs/DEPLOYMENT_DESIGN.md) and [security audit](docs/SECURITY_AUDIT.md) for trust boundaries and remaining checks.
 
 ## Handover
 

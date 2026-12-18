@@ -10,7 +10,7 @@ from backend.routers.catalog import router
 from backend.routers.console import router as dashboard
 from backend.routers.health import router as status
 from backend.routers.research import router as research
-from balatro_lab import store
+from balatro_lab import notebook, store
 from balatro_lab.httpguard import error, protected, validate
 
 
@@ -18,6 +18,7 @@ from balatro_lab.httpguard import error, protected, validate
 async def lifespan(app):
     await init_db()
     store.init()
+    notebook.initialize()
     yield
     await engine.dispose()
 

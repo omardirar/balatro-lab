@@ -11,7 +11,7 @@ READ = re.compile(
     r"/api/lab/(overview|activity|notes|memory|experiments(?:/[1-9][0-9]{0,17}(?:/(events|samples))?)?|models|matrix|digests|conversation|health)"
 )
 WRITE = re.compile(
-    r"/api/lab/(control/(autonomy|benchmark|jobs/[1-9][0-9]{0,17}/(stop|priority))|memory|conversation|digests(?:/settings)?)"
+    r"/api/lab/(control/(jobs|autonomy|benchmark|jobs/[1-9][0-9]{0,17}/(stop|priority))|memory|conversation|digests(?:/settings)?)"
 )
 ASSETS = re.compile(
     r"/lab/(index\.html|app\.js|style\.css|manifest\.webmanifest|sw\.js|mark\.svg|icon-(180|192|512)\.png|[a-z0-9-]+\.woff2)?"

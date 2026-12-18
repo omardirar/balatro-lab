@@ -35,12 +35,12 @@ try {
     await page.waitForTimeout(200);
   }
   await page.goto("http://127.0.0.1:18765/lab/");
-  await page.getByText("Queue job").click();
+  await page.getByRole("button", { name: "Queue experiment" }).click();
   await page.getByText("Stop job").click();
   await page.getByText("cancelled", { exact: true }).first().waitFor();
-  await page.getByText("Start cycles").click();
-  await page.getByText("Pause cycles").click();
-  await page.getByText("Start cycles").waitFor();
+  await page.getByRole("button", { name: "Start cycles" }).click();
+  await page.getByRole("button", { name: "Pause cycles" }).click();
+  await page.getByRole("button", { name: "Start cycles" }).waitFor();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);

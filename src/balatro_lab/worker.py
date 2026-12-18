@@ -1,6 +1,7 @@
 """Only one local coordinator. A process group bounds and isolates each trial."""
 
 import fcntl
+import logging
 import os
 import resource
 import signal
@@ -10,6 +11,7 @@ import time
 
 import psutil
 
+from . import notebook
 from .health import Monitor
 from .store import HOME, ROOT, Spec, claim, db, enqueue, fail, init, record, recover
 
@@ -176,14 +178,26 @@ def main(once=False):
                 except (psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
                     pass
         recover()
+        next_notes = 0
+        if not once:
+            notebook.initialize()
         monitor = None if once else Monitor()
         while True:
             if monitor:
                 monitor.update()
+            if time.monotonic() >= next_notes and not once:
+                try:
+                    notebook.maintain()
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "Notebook update failed. Research ledger remains separate."
+                    )
+                next_notes = time.monotonic() + 60
             refill()
             task = claim()
             if task:
                 run_one(*task, monitor=monitor)
+                next_notes = 0
             elif not once:
                 time.sleep(1)
             if once:

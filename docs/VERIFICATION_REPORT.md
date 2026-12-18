@@ -51,3 +51,11 @@ npm --prefix apps/dashboard test
 ```
 
 The browser test uses Chromium and a temporary database on 127.0.0.1:18765. A separate check opened the deployed UI at 127.0.0.1:8765, observed its worker, GPU and historical job results and submitted job 7 through the API. Host socket and GPU access are necessary for integrated verification.
+
+## Restricted dashboard and notebook follow-up
+
+The LAN-facing API now serves only explicit experiment, health, matrix, notebook, digest and conversation routes plus validated job controls. The gateway uses the private Unix socket and rejects legacy API paths, cross-origin writes and caller-selected upstreams. The notebook is stored separately from the append-only research ledger. Its summaries and the Qwen conversation context exclude held-out and qualification inputs; qualification results appear only in the dedicated detail and aggregate matrix.
+
+After implementation, `.venv/bin/python -m pytest -q` passed 42 tests, Ruff passed, `scripts/services.py verify` passed, the dashboard production build succeeded, and the Chromium mobile viewport test passed at 390 px. The installed local and LAN listeners returned HTTP 200 for health and overview; `ss` showed only `127.0.0.1:8765` and `192.168.1.214%wlp7s0:8765`. Research and notebook SQLite integrity checks both returned `ok`.
+
+The LAN test was made from the workstation itself. Pangolin resource creation, Newt-to-workstation reachability, external DNS, TLS, authentication enforcement and iPhone behavior remain unverified. `sudo -n ufw status` could not run because the workstation requires an administrator password; the earlier audit recorded default-deny input and no dashboard allow rule. Use only the narrowly scoped rule in README if that remains current.

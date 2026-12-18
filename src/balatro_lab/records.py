@@ -1,0 +1,391 @@
+"""Read models for the operator. No training or evaluation is invoked here."""
+
+import json
+import re
+from typing import get_args
+
+from . import store
+
+DECKS = get_args(store.Spec.model_fields["deck"].annotation)
+STAKES = ("White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold")
+COHORTS = ("development", "adaptive", "heldout", "qualification")
+SUMMARY_KINDS = (
+    "proposal",
+    "protocol",
+    "results",
+    "finding",
+    "done",
+    "checkpoint",
+    "dataset",
+    "model",
+    "usage",
+    "failed",
+    "retry",
+    "running",
+    "regression",
+    "provenance",
+)
+ACTIVITY_KINDS = (
+    "queued",
+    "running",
+    "proposal",
+    "regression",
+    "model",
+    "dataset",
+    "checkpoint",
+    "results",
+    "finding",
+    "failed",
+    "retry",
+    "cancelled",
+    "done",
+    "blocked",
+    "resumed",
+    "paused",
+    "schedule",
+    "priority",
+)
+# The only inputs eligible for automatic scientist records. A stray held-out event
+# disqualifies the entire job even if the original job type was development.
+DEVELOPMENT = """json_extract(j.spec,'$.kind') != 'final'
+ and not exists (select 1 from events hidden where hidden.job=j.id
+    and hidden.kind in ('protocol','results') and json_extract(hidden.payload,'$.split')!='development')"""
+
+
+def cohort(spec, protocol):
+    if spec["kind"] == "final":
+        return "qualification"
+    if protocol.get("split") == "heldout":
+        return "heldout"
+    return "adaptive" if spec["kind"] == "cycle" else "development"
+
+
+def public_error(text):
+    last = next(
+        (line for line in reversed(text.splitlines()) if line.strip()),
+        "Unknown failure",
+    )
+    return re.sub(r"/(?:home|run|tmp|var)/[^\s:]+", "[local path]", last)[:400]
+
+
+def fields(c, job):
+    rows = c.execute(
+        """select e.id,kind,payload,created from events e
+        join (select max(id) id from events where job=? group by kind) x on x.id=e.id
+        order by e.id desc""",
+        (job,),
+    ).fetchall()
+    data = {
+        r["kind"]: json.loads(r["payload"]) for r in rows if r["kind"] in SUMMARY_KINDS
+    }
+    last = rows[0]
+    latest = {
+        "stage": last["kind"],
+        "at": last["created"],
+        "progress": json.loads(last["payload"]).get("progress"),
+    }
+    return data, latest
+
+
+def summarize(c, job, detail=False):
+    spec = json.loads(job["spec"])
+    data, latest = fields(c, job["id"])
+    proposal = data.get("proposal", {})
+    protocol = data.get("protocol", {})
+    result = data.get("results")
+    decision = None
+    group = cohort(spec, protocol)
+    if result and job["status"] == "done":
+        if group == "adaptive":
+            decision = (
+                "retained"
+                if data.get("finding", {}).get("retained") and result["retain"]
+                else "rejected"
+            )
+        elif group == "qualification":
+            decision = "evaluated"
+        else:
+            decision = "evaluated"
+    info = {
+        "id": job["id"],
+        "spec": spec,
+        "status": job["status"],
+        "priority": job["priority"],
+        "due": job["due"],
+        "attempt": job["attempt"],
+        "created": job["created"],
+        "latest": latest,
+        "cohort": group,
+        "hypothesis": proposal.get("hypothesis"),
+        "decision": decision,
+        "protocol": {k: v for k, v in protocol.items() if k != "seeds"},
+        "results": result,
+        "seconds": data.get("done", {}).get(
+            "seconds", data.get("usage", {}).get("seconds")
+        ),
+        "usage": data.get("usage"),
+        "model": data.get("model"),
+        "checkpoint": data.get("checkpoint"),
+        "error": public_error(data["failed"]["error"]) if data.get("failed") else None,
+    }
+    if detail:
+        info["dataset"] = data.get("dataset")
+        info["finding"] = data.get("finding") if group == "adaptive" else None
+        info["source"] = data.get("provenance")
+        info["regression_passed"] = data.get("regression", {}).get("passed")
+        info["proposal"] = proposal or None
+        info["training"] = [
+            json.loads(row[0])
+            for row in c.execute(
+                "select payload from events where job=? and kind='checkpoint' order by id limit 100",
+                (job["id"],),
+            )
+        ]
+        if group in ("development", "adaptive"):
+            info["games"] = [
+                {
+                    "event": row["id"],
+                    **{
+                        k: v
+                        for k, v in json.loads(row["payload"]).items()
+                        if k != "actions"
+                    },
+                }
+                for row in c.execute(
+                    "select id,payload from events where job=? and kind='game' order by id",
+                    (job["id"],),
+                )
+            ]
+            info["seeds"] = protocol.get("seeds", [])
+    return info
+
+
+def page(
+    *,
+    before=None,
+    limit=20,
+    query="",
+    deck=None,
+    stake=None,
+    objective=None,
+    status=None,
+    kind=None,
+    active=False,
+):
+    where = ["(? is null or j.id<?)"]
+    args = [before, before]
+    for field, value in (
+        ("deck", deck),
+        ("stake", stake),
+        ("objective", objective),
+        ("kind", kind),
+    ):
+        if value is not None:
+            where.append(f"json_extract(j.spec,'$.{field}')=?")
+            args.append(value)
+    if status:
+        where.append("j.status=?")
+        args.append(status)
+    if active:
+        where.append("j.status in ('queued','running')")
+    if query:
+        where.append("""(j.id=? or instr(lower(j.spec),lower(?))>0 or exists
+        (select 1 from events where job=j.id and kind='proposal' and instr(lower(json_extract(payload,'$.hypothesis')),lower(?))>0))""")
+        args.extend([query.lstrip("#"), query, query])
+    with store.read() as c:
+        rows = c.execute(
+            "select j.* from jobs j where "
+            + " and ".join(where)
+            + " order by j.id desc limit ?",
+            (*args, limit + 1),
+        ).fetchall()
+        return {
+            "items": [summarize(c, r) for r in rows[:limit]],
+            "before": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+
+def detail(job):
+    with store.read() as c:
+        row = c.execute("select * from jobs where id=?", (job,)).fetchone()
+        return summarize(c, row, True) if row else None
+
+
+def event_page(job=None, before=None, limit=20, kind=None, event=None):
+    where = ["(? is null or e.id<?)"]
+    args = [before, before]
+    if job is not None:
+        where.append("e.job=?")
+        args.append(job)
+    else:
+        where.append("e.kind in (" + ",".join("?" for _ in ACTIVITY_KINDS) + ")")
+        args.extend(ACTIVITY_KINDS)
+    if kind:
+        where.append("e.kind=?")
+        args.append(kind)
+    if event is not None:
+        where.append("e.id=?")
+        args.append(event)
+    # Final aggregates are visible only in their dedicated experiment and matrix.
+    where.append("(j.id is null or (" + DEVELOPMENT + "))")
+    query = """select e.*,j.spec,j.status from events e left join jobs j on j.id=e.job where """
+    with store.read() as c:
+        rows = c.execute(
+            query + " and ".join(where) + " order by e.id desc limit ?",
+            (*args, limit + 1),
+        ).fetchall()
+    result = []
+    for row in rows[:limit]:
+        data = json.loads(row["payload"])
+        event_kind = row["kind"]
+        if event_kind in ("prompt", "reply", "process"):
+            data = {"private": True, "digest": data.get("digest")}
+        elif event_kind in ("failed", "retry", "paused"):
+            data = {**data, "error": public_error(data["error"])}
+        elif event_kind == "regression":
+            data = {"passed": data["passed"]}
+        spec = json.loads(row["spec"]) if row["spec"] else {}
+        result.append({**dict(row), "spec": spec, "payload": data})
+    return {
+        "items": result,
+        "before": rows[limit - 1]["id"] if len(rows) > limit else None,
+    }
+
+
+def completed(c, objective=None, since=None, development_only=False):
+    """Most recent complete result per run. Never pool adaptive data across policies."""
+    where = [
+        "j.status='done'",
+        "e.kind='results'",
+        "e.id=(select max(id) from events where job=j.id and kind='results')",
+    ]
+    args = []
+    if development_only:
+        where.append(DEVELOPMENT)
+    if objective:
+        where.append("json_extract(j.spec,'$.objective')=?")
+        args.append(objective)
+    if since is not None:
+        where.append("e.created>=?")
+        args.append(since)
+    query = """select j.id,j.spec,e.payload,e.created,
+           (select payload from events where job=j.id and kind='protocol' order by id desc limit 1) protocol
+           from events e join jobs j on j.id=e.job where """
+    for row in c.execute(query + " and ".join(where) + " order by e.id desc", args):
+        spec = json.loads(row["spec"])
+        protocol = json.loads(row["protocol"] or "{}")
+        result = json.loads(row["payload"])
+        if protocol.get("split") != result.get("split") or result.get("split") not in (
+            "heldout",
+            "development",
+        ):
+            continue
+        if (spec["kind"] == "final") != (result["split"] == "heldout") and spec[
+            "kind"
+        ] != "benchmark":
+            continue
+        sample = result["candidate"]
+        yield {
+            "job": row["id"],
+            "deck": spec["deck"],
+            "stake": spec["stake"],
+            "objective": spec["objective"],
+            "cohort": cohort(spec, protocol),
+            "model": protocol.get("model"),
+            "at": row["created"],
+            "version": protocol.get("version"),
+            "n": sample["n"],
+            "wins": sample["wins"],
+            "win_rate": sample["win_rate"],
+            "ci95": sample["ci95"],
+            "mean_ante": sample["mean_ante"],
+            "max_ante": sample["max_ante"],
+            "peak": sample["peak"],
+            "mean_score": sample["mean_score"],
+            "delta": result["delta"],
+            "regression": result["regression"],
+            "sign_p": result["sign_p"],
+            "direction": "regression"
+            if result["regression"]
+            else "improvement"
+            if result["retain"]
+            else "inconclusive",
+        }
+
+
+def matrix(group, objective):
+    cells = {}
+    with store.read() as c:
+        for measured in completed(c, objective):
+            if measured["cohort"] == group:
+                cells.setdefault((measured["deck"], measured["stake"]), measured)
+    return {
+        "cohort": group,
+        "objective": objective,
+        "decks": DECKS,
+        "stakes": STAKES,
+        "cells": [
+            {"deck": deck, "stake": i, "sample": cells.get((deck, i))}
+            for deck in DECKS
+            for i in range(1, 9)
+        ],
+        "measured": len(cells),
+    }
+
+
+def weakest(rows, n=5):
+    latest = {}
+    for r in rows:
+        if r["objective"] == "gold":
+            latest.setdefault((r["deck"], r["stake"], r["cohort"]), r)
+    return sorted(
+        latest.values(), key=lambda v: (v["win_rate"], v["mean_ante"], -v["n"])
+    )[:n]
+
+
+def overview():
+    with store.read() as c:
+        schedule = c.execute("select schedule from control where id=1").fetchone()[0]
+        last = c.execute(
+            "select payload from events where kind='schedule' and payload!='{}' order by id desc limit 1"
+        ).fetchone()
+        rows = list(completed(c, development_only=True))
+        latest = rows[0] if rows else None
+        counts = dict(c.execute("select status,count(*) from jobs group by status"))
+        retries = c.execute(
+            "select count(*) from events where kind='retry'"
+        ).fetchone()[0]
+        incumbent = c.execute(
+            """select j.id,e.payload from events e join jobs j on e.job=j.id
+            where e.kind='finding' and j.status='done' and json_extract(j.spec,'$.kind')='cycle'
+            and json_extract(e.payload,'$.retained') and """
+            + DEVELOPMENT
+            + " order by e.id desc limit 1"
+        ).fetchone()
+        active = [
+            summarize(c, row)
+            for row in c.execute(
+                "select * from jobs where status in ('running','queued') order by status desc,priority desc,id limit 32"
+            )
+        ]
+    return {
+        "schedule": json.loads(schedule) if schedule else None,
+        "previous": json.loads(last[0]) if last else None,
+        "active": active,
+        "counts": counts,
+        "retries": retries,
+        "regressions": sum(row["regression"] for row in rows),
+        "latest": latest,
+        "incumbent": {"job": incumbent["id"], **json.loads(incumbent["payload"])}
+        if incumbent
+        else None,
+        "gold": next(
+            (row for row in rows if row["objective"] == "gold" and row["stake"] == 8),
+            None,
+        ),
+        "endless": next((row for row in rows if row["objective"] == "endless"), None),
+        "weakest": weakest(rows),
+        "recent": rows[:16],
+        "decks": DECKS,
+        "stakes": STAKES,
+    }

@@ -99,7 +99,10 @@ def test_legacy_denied():
 
 def test_reconstructed_public_requests():
     def handler(req):
-        assert req.url.host == "lab" and req.url.path == WRITE
+        assert req.url.host == "lab" and req.url.path in (
+            WRITE,
+            API + "control/jobs",
+        )
         assert not {
             "cookie",
             "authorization",
@@ -131,6 +134,12 @@ def test_reconstructed_public_requests():
             and "set-cookie" not in res.headers
         )
         assert "frame-ancestors 'none'" in res.headers["content-security-policy"]
+        queued = c.post(
+            API + "control/jobs",
+            json={"kind": "cycle"},
+            headers={"origin": "https://" + NAME, "x-lab-action": "confirm"},
+        )
+        assert queued.status_code == 200
 
 
 def test_peer_without_forwarded_trust():

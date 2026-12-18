@@ -26,7 +26,11 @@ LAB_HOME isolates a run tree. The default is data in this checkout. Checkpoints 
 
 ## API
 
-The service binds 127.0.0.1:8765. The React app is served at /lab/ from the same origin. OpenAPI is at /openapi.json. The service trusts local processes. Never proxy it to a public interface.
+The full local API binds 127.0.0.1:8765 and serves the React app at /lab/. It includes job and catalogue APIs and is intended for the workstation. OpenAPI and documentation routes are disabled.
+
+A second ASGI app is available only over a private Unix socket. The LAN gateway accepts browsers from the configured IPv4 home subnet on the Wi-Fi interface, serves the built dashboard, and forwards a positive list of `/api/lab` routes to that socket. It discards cookies, authorization and proxy headers, fixes the upstream host, and rejects unlisted API paths and non-JSON responses. The narrow app provides experiment summaries and details, development event pages, aggregate matrices, memory, notes, digests, Qwen explanations, health, bounded job controls and autonomy scheduling. Final seeds and event streams are not returned by public detail routes; final aggregates are available only in their dedicated experiment view and matrix.
+
+Mutations require a same-origin browser request and an explicit action header. Pangolin is the only remote authentication layer. The direct LAN surface intentionally trusts every client in the configured home IPv4 subnet; LAN devices can operate its controls without Pangolin. Never expose the full loopback API, Ollama or the Unix socket through the tunnel.
 
 | Method and path | Use |
 | --- | --- |
@@ -38,6 +42,8 @@ The service binds 127.0.0.1:8765. The React app is served at /lab/ from the same
 | GET /api/events | Query by job, kind, before and limit up to 500. Use proposal, protocol, game, checkpoint, results, finding, retry or failed |
 | GET /api/models, POST /api/models/{job}/evaluate | List recent immutable model versions and queue a benchmark with the matching objective |
 | /api/agents/, /api/tasks/, /api/experiments/, /api/benchmarks/ | Manual catalogue records. Use jobs for real execution |
+
+The separate LAN console uses `/api/lab/overview`, `/api/lab/experiments`, `/api/lab/models`, `/api/lab/matrix`, `/api/lab/notes`, `/api/lab/memory`, `/api/lab/digests`, `/api/lab/conversation` and `/api/lab/health`, plus explicit `/api/lab/control/*` actions. Its exact allowlist is in `src/balatro_lab/httpguard.py`.
 
 ### Paired protocol v1
 

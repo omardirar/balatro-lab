@@ -29,6 +29,8 @@ The LAN listener follows one interface and home prefix. It must fail closed on a
 
 The operator chose direct home LAN trust. Restrict the host firewall and application to the home network on the Wi-Fi interface. Remote browsers must reach the Pangolin route. Reject synthetic proxy headers and cross-origin mutations. The LAN surface excludes the legacy catalogue, unrestricted event searches, final submission, file serving outside built assets and any upstream URL selection.
 
+The native gateway, bounded Unix-socket application, responsive dashboard and separate console router are implemented in `src/balatro_lab/gateway.py`, `backend/routers/console.py` and `apps/dashboard/`. Install the LAN user service with `.venv/bin/python scripts/services.py install --component lan`. The script enrolls the active NetworkManager connection and binds its primary IPv4 address. The user creates the Pangolin resource on `cherry`; the external DNS name is not known to this project. Until `public_host` is set in the generated local TOML, the gateway accepts a syntactically valid DNS Host only from the configured Newt peer. Pin the exact hostname and reinstall after resource creation.
+
 ## Responsibility boundaries
 
 1. The existing loopback API stays available locally. The remote surface gets a separate application with a positive route list. The operator notebook, chats and digests have their own SQLite records. They cannot rewrite research events. Only evidence from eligible development jobs enters automatic model context.

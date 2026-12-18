@@ -169,13 +169,15 @@ def application(cfg, address, transport, verify_address=True):
                 {"content-type": "application/json", "x-lab-action": "confirm"}
             )
         try:
-            result = await app.state.client.request(
+            outbound = app.state.client.build_request(
                 request.method,
                 url,
                 content=body,
                 headers=headers,
                 timeout=190 if path == "/api/lab/conversation" else 12,
             )
+            outbound.headers.pop("cookie", None)
+            result = await app.state.client.send(outbound, follow_redirects=False)
         except httpx.HTTPError:
             return error(503, "Dashboard API unavailable")
         if (
