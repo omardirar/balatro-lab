@@ -8,7 +8,7 @@ from .store import log
 MODEL = "qwen3.5:9b"
 
 
-def ask(job, prompt, schema):
+def ask(job, prompt, schema, validate=None):
     with httpx.Client(
         base_url="http://127.0.0.1:11434", trust_env=False, timeout=180
     ) as client:
@@ -34,13 +34,18 @@ def ask(job, prompt, schema):
             raw = reply["message"]["content"]
             log(job, "reply", text=raw)
             try:
-                return schema.model_validate_json(raw)
-            except ValidationError as exc:
+                obj = schema.model_validate_json(raw)
+                if validate:
+                    validate(obj)
+                return obj
+            except ValueError as exc:
                 if attempt == 2:
                     raise
-                feedback = str(exc.errors(include_url=False, include_context=False))[
-                    :1000
-                ]
+                feedback = str(
+                    exc.errors(include_url=False, include_context=False)
+                    if isinstance(exc, ValidationError)
+                    else exc
+                )[:1000]
                 body["messages"].extend(
                     [
                         {"role": "assistant", "content": raw},

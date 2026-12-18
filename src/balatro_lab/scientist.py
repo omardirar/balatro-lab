@@ -63,6 +63,18 @@ def once(job, kind, fn):
     return value
 
 
+def novel_plan(plan, memory, baseline):
+    candidate = Program(**plan.model_dump(exclude={"hypothesis", "tool"}))
+    if candidate == baseline or any(
+        candidate == Program.model_validate(row["program"]) for row in memory
+    ):
+        raise ValueError(
+            "Policy already tested. Try a new shop reserve, scaling purchase or rental penalty and update your hypothesis."
+        )
+    if candidate.samples == 0 and all(r.action == "discard" for r in candidate.rules):
+        raise ValueError("A discard rule requires positive samples")
+
+
 def regression(job):
     check = subprocess.run(
         [
@@ -138,13 +150,20 @@ You can compare or train_and_compare a neural reranker. samples=0 is greedy, hig
 Architecture: {docs}
 Incumbent: {baseline.model_dump_json()}
 Observed results and rules, newest first: {json.dumps([{k: m[k] for k in ("program", "results", "retained", "model")} for m in memory[:4]])}
-Check the prior idea against these facts. Gold Stake adds rental stickers. Discarding does not generally cost money. Test a concrete change in an observable. Describe only the action and condition specified in the executable rule. State which metric you expect to change. Prior idea (unverified): {prior or "none"}"""
+Check the prior idea against these facts. Gold Stake rentals cost three dollars each round, with no rental bonus. Discarding does not generally cost money. Test a concrete change in an observable. Describe only the action and condition specified in the executable rule. State which metric you expect to change. Use a NEW rule not already tested. Prior idea (unverified): {prior or "none"}"""
         plan = Proposal.model_validate(
-            once(job, "proposal", lambda: ask(job, prompt, Proposal).model_dump())
+            once(
+                job,
+                "proposal",
+                lambda: ask(
+                    job,
+                    prompt,
+                    Proposal,
+                    lambda plan: novel_plan(plan, memory, baseline),
+                ).model_dump(),
+            )
         )
         candidate = Program(**plan.model_dump(exclude={"hypothesis", "tool"}))
-        if candidate == baseline and plan.tool == "compare":
-            raise ValueError("No policy change proposed")
         if plan.tool == "train_and_compare":
             model = train(job, spec, candidate)
         regression(job)

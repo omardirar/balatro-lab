@@ -70,3 +70,23 @@ def test_schedule_and_failed_candidate(monkeypatch, tmp_path):
     schedule(None)
     refill()
     assert not store.claim()
+
+
+def test_avoid_repeating_trials():
+    import pytest
+
+    from balatro_lab.scientist import novel_plan
+    from balatro_lab.search import Program
+
+    proposal = Proposal(
+        hypothesis="Change reserve",
+        beam=1,
+        samples=2,
+        reserve=4,
+        tool="compare",
+        rules=[{"action": "joker", "when": "always", "weight": 1}],
+    )
+    novel_plan(proposal, [], Program())
+    previous = Program(**proposal.model_dump(exclude={"tool", "hypothesis"}))
+    with pytest.raises(ValueError):
+        novel_plan(proposal, [{"program": previous.model_dump()}], Program())

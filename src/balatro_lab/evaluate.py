@@ -196,5 +196,9 @@ def evaluate(job, spec, base, trial, model=None, base_model=None):
         *[[previous[s, seed] for seed in seedset] for s in ("baseline", "candidate")],
         spec.objective,
     )
+    results["different_traces"] = sum(
+        previous["baseline", seed]["actions"] != previous["candidate", seed]["actions"]
+        for seed in seedset
+    )
     log(job, "results", split=split, **results)
     return results
