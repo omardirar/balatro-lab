@@ -29,3 +29,10 @@ benchmarks/results/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Private state and local builds
+*.db
+*.db-*
+*.log
+node_modules/
+dist/
