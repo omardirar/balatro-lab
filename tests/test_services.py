@@ -98,3 +98,25 @@ def test_unit_layout():
     assert all(x not in lan for x in ("inference.sock", "/data", "nvidia", "0.0.0.0"))
     assert "ProtectHome=tmpfs" in (templates / "base.conf").read_text()
     assert "127.0.0.1:8765" in (templates / "balatro-lab-serve.socket").read_text()
+
+
+def test_gpu_decimal_and_missing_sensors(monkeypatch):
+    monkeypatch.setattr(
+        health.subprocess,
+        "check_output",
+        lambda *args, **kwargs: "0, 899, 16376, 28.70\n",
+    )
+    assert health.gpu_status() == {
+        "gpu": 0,
+        "used": 899,
+        "total": 16376,
+        "temperature": 28.70,
+    }
+    monkeypatch.setattr(
+        health.subprocess,
+        "check_output",
+        lambda *args, **kwargs: "35, 1024, 16376, [N/A]\n",
+    )
+    assert (
+        health.gpu_status()["gpu"] == 35 and health.gpu_status()["temperature"] is None
+    )

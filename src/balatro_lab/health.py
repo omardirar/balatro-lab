@@ -23,7 +23,10 @@ def gpu_status():
             stderr=subprocess.DEVNULL,
             env={"PATH": "/usr/bin"},
         ).splitlines()[0]
-        gpu, used, total, temperature = map(int, values.split(","))
+        gpu, used, total, temperature = (
+            float(v) if v.strip().replace(".", "", 1).isdigit() else None
+            for v in values.split(",")
+        )
         return {"gpu": gpu, "used": used, "total": total, "temperature": temperature}
     except (OSError, ValueError, subprocess.SubprocessError, IndexError):
         return {"gpu": None, "used": None, "total": None, "temperature": None}
