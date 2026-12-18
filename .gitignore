@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Rust
+target/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local data and model weights
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
+
+# Experiment output
+experiments/runs/
+benchmarks/results/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
