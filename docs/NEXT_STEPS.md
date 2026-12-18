@@ -1,0 +1,7 @@
+# Handover to the next scientist
+
+1. Check /api/monitor, then read the latest completed finding, results, candidate program and failed-stage events. Never feed final results or seed IDs into optimization. Pause a repeated failing campaign and diagnose before relaunching it.
+2. Keep the two-sample search baseline fixed. Test a single early-shop rental penalty with the compare tool. Preserve sample count, beam, reserve and network state. Compare changed traces, cash trajectories, failure antes and win rate. Treat early survival as diagnostic only.
+3. Add action features that distinguish discard targets and scoring synergies. Evaluate policy-only, value-only, and combined reranking separately. Collect positive training outcomes on easier stakes as an explicitly tracked curriculum before claiming transfer to Gold.
+4. Broaden the Lua differential suite, including face-down bosses, pack skips and late-game scoring. For a separate Steam test, use an isolated fully unlocked profile with the supported mod versions described in [Jackdaw live setup](https://tylerflar.com/jackdaw-balatro/live). The command `.venv/bin/python scripts/live.py` resets that instance to menu and starts a seeded run on port 12346. Never point it at a personal game in progress.
+5. Independently pre-register the deck weights, stakes, sample size, decision budgets, software hashes, model digest, truncation rules, stopping criterion, confidence procedure and access policy for the final study. Reserve fresh seeds outside the development workspace. The long-term 95% target is unverified.
