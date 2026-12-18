@@ -1,6 +1,7 @@
 """Only local, typed inference. The model never receives a shell or an arbitrary URL."""
 
 import httpx
+from pydantic import ValidationError
 
 from .store import log
 
@@ -27,8 +28,25 @@ def ask(job, prompt, schema):
             },
             "messages": [{"role": "user", "content": prompt}],
         }
-        log(job, "prompt", digest=digest, request=body)
-        reply = client.post("/api/chat", json=body).raise_for_status().json()
-        raw = reply["message"]["content"]
-        log(job, "reply", text=raw)
-        return schema.model_validate_json(raw)
+        for attempt in range(3):
+            log(job, "prompt", digest=digest, request=body)
+            reply = client.post("/api/chat", json=body).raise_for_status().json()
+            raw = reply["message"]["content"]
+            log(job, "reply", text=raw)
+            try:
+                return schema.model_validate_json(raw)
+            except ValidationError as exc:
+                if attempt == 2:
+                    raise
+                feedback = str(exc.errors(include_url=False, include_context=False))[
+                    :1000
+                ]
+                body["messages"].extend(
+                    [
+                        {"role": "assistant", "content": raw},
+                        {
+                            "role": "user",
+                            "content": f"Correct the response. Validation errors {feedback}. Use formula 1 as a string if unsure.",
+                        },
+                    ]
+                )

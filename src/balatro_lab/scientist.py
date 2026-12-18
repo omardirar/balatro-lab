@@ -31,14 +31,14 @@ class Review(BaseModel):
     next_hypothesis: str = Field(min_length=5, max_length=600)
 
 
-def history(key):
+def history(key, retained=False):
     with db() as c:
         return [
             json.loads(r[0])
             for r in c.execute(
                 """select payload from events join jobs on job=jobs.id
-        where kind='finding' and jobs.status='done' and json_extract(payload,'$.key')=? order by events.id desc limit 12""",
-                (key,),
+        where kind='finding' and jobs.status='done' and json_extract(payload,'$.key')=? and (not ? or json_extract(payload,'$.retained')) order by events.id desc limit 12""",
+                (key, retained),
             )
         ]
 
@@ -98,7 +98,8 @@ def run(job, spec):
         raise ValueError("Source changed since interruption. Start a fresh job.")
     key = f"{spec.objective}/{spec.deck}/{spec.stake}"
     memory = history(key)
-    current = next((m for m in memory if m["retained"]), None)
+    current = once(job, "incumbent", lambda: next(iter(history(key, True)), {}))
+    base_model = current.get("model")
     baseline = (
         Program.model_validate(current["program"]) if current else Program(samples=0)
     )
@@ -111,15 +112,17 @@ def run(job, spec):
         candidate = Program.model_validate(records[0]["payload"]["teacher"])
     if spec.kind == "train":
         baseline = candidate
+        base_model = None
         model = train(job, spec, candidate)
     if spec.kind == "cycle":
         docs = (ROOT / "docs/ARCHITECTURE.md").read_text()[:2200]
         prompt = f"""You are the local Balatro scientist. Propose one testable rule program for {key}.
 Gold maximizes win probability through ante 8. Endless maximizes terminal ante. Compare paired development games only.
-You can compare or train_and_compare a neural reranker. samples=0 is greedy, higher values average hypothetical draws. beam limits top play branches. reserve is dollars protected after first Joker. Write rules as conditional additive utilities. Positive weights encourage purchases or discards. Scaling means scaling jokers. Negative rental discourages rental purchases. Use a small targeted change. Do not claim a result.
+You can compare or train_and_compare a neural reranker. samples=0 is greedy, higher values average hypothetical draws. beam limits top play branches. reserve is dollars protected after first Joker. Write rules as conditional additive utilities. Positive weights encourage purchases or discards. Scaling means scaling jokers. Negative rental discourages rental purchases. Each rule may include a formula string multiplying weight. Write arithmetic using only ante, cash, hands, discards, jokers (count), constants up to 20 and + - * parentheses or binary min/max. Example "1 - 0.1 * ante". The utility adjustment is clamped to [-5,5]. Gold is a difficulty level, not a Joker. Discard weights only matter with samples above zero. Compare a single change where possible. Do not claim a result.
 Architecture: {docs}
 Incumbent: {baseline.model_dump_json()}
-Recent findings, newest first: {json.dumps(memory[:4])}"""
+Observed results and rules, newest first: {json.dumps([{k: m[k] for k in ("program", "results", "retained", "model")} for m in memory[:4]])}
+Check the prior idea against these facts. Gold Stake adds rental stickers. Discarding does not generally cost money. Test a concrete change in an observable. Never refer to Gold jokers or unseen information. Prior idea (unverified): {memory[0]["next_hypothesis"] if memory else "none"}"""
         plan = Proposal.model_validate(
             once(job, "proposal", lambda: ask(job, prompt, Proposal).model_dump())
         )
@@ -129,25 +132,29 @@ Recent findings, newest first: {json.dumps(memory[:4])}"""
         if plan.tool == "train_and_compare":
             model = train(job, spec, candidate)
         regression(job)
-    if spec.kind == "final" and not model:
-        candidate = baseline
-        baseline = Program(samples=0)
-    results = evaluate(job, spec, baseline, candidate, model)
+    if spec.kind == "final":
+        if not model:
+            if not current:
+                raise ValueError("Select a frozen model or qualify an incumbent first")
+            candidate, model = baseline, base_model
+        baseline, base_model = Program(samples=0), None
+    results = evaluate(job, spec, baseline, candidate, model, base_model)
     if spec.kind == "cycle":
         review = ask(
             job,
             f"""Review this {key} paired development trial and propose the next hypothesis.
 Hypothesis: {plan.hypothesis}
+Executed policy: {candidate.model_dump_json()} with model {model}. Baseline: {baseline.model_dump_json()} with model {base_model}.
 Results: {json.dumps(results)}
+Account for confounding differences and flag any mismatch with the stated hypothesis. Gold is the stake, not a Joker.
 Use the stated primary metric. A tie or non-significant change cannot establish superiority. Mention weaknesses. No held-out claim.""",
             Review,
         )
-        # A network needs its own promotion protocol. Only rule programs are auto-retained.
         log(
             job,
             "finding",
             key=key,
-            retained=bool(results["retain"] and not model),
+            retained=bool(results["retain"]),
             program=candidate.model_dump(),
             hypothesis=plan.hypothesis,
             model=model,

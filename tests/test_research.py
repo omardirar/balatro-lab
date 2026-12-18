@@ -1,6 +1,3 @@
-import functools
-import operator
-
 from balatro_lab import store as s
 from balatro_lab.evaluate import compare, play, seeds, wilson
 from balatro_lab.search import Program
@@ -10,16 +7,11 @@ from balatro_lab.train import predictor, train
 def test_splits():
     assert (
         len(
-            set(
-                functools.reduce(
-                    operator.iadd,
-                    (
-                        seeds(split, 128)
-                        for split in ["training", "development", "heldout"]
-                    ),
-                    [],
-                )
-            )
+            {
+                seed
+                for split in ("training", "development", "heldout")
+                for seed in seeds(split, 128)
+            }
         )
         == 384
     )
@@ -61,3 +53,26 @@ def test_resume_training(tmp_path, monkeypatch):
     assert len(s.events(job, "checkpoint")) == 2
     assert len(predictor(job)([[1] * 10])) == 1
     predictor.cache_clear()
+
+
+def test_rule_interpreter():
+    import pytest
+    from jackdaw.core import Game
+
+    from balatro_lab.search import Rule, weight
+
+    def rule(text):
+        return Rule(when="early", action="joker", formula=text, weight=1)
+
+    for text in (
+        "__import__('os')",
+        "cash.real",
+        "seed",
+        "2**4",
+        "cash/0",
+        "-float('inf')",
+    ):
+        with pytest.raises(ValueError):
+            rule(text)
+    g = Game.new("b_red", 8, "TESTSEED")
+    assert weight(Program(rules=[rule("1 - 0.1 * ante")]), g, "joker") == 0.9

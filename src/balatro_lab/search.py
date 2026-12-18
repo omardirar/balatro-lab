@@ -20,7 +20,9 @@ from jackdaw.engine.actions import (
     SwapJokersRight,
     UseConsumable,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .formula import parse, scale
 
 
 class Rule(BaseModel):
@@ -32,6 +34,13 @@ class Rule(BaseModel):
         "joker", "planet", "pack", "voucher", "discard", "rental", "scaling"
     ]
     weight: float = Field(ge=-5, le=5)
+    formula: str = Field(default="1", min_length=1, max_length=80)
+
+    @field_validator("formula")
+    @classmethod
+    def valid(cls, text):
+        parse(text)
+        return text
 
 
 class Program(BaseModel):
@@ -48,8 +57,16 @@ def weight(program, g, action):
         "early" if g.ante <= 3 else "late",
         "poor" if g.dollars < 10 else "rich",
     }
-    return sum(
-        r.weight for r in program.rules if r.action == action and r.when in active
+    return max(
+        -5,
+        min(
+            5,
+            sum(
+                r.weight * scale(r.formula, g)
+                for r in program.rules
+                if r.action == action and r.when in active
+            ),
+        ),
     )
 
 
@@ -201,9 +218,22 @@ def purchase(g, a, program, objective):
     else:
         return -100
     price = 0 if isinstance(a, PickPackCard) else c.cost
-    # Approximate forgone interest over the next two blinds.
-    interest = lambda cash: min(5, max(0, cash // 5))
-    cost = 0.35 * price + 1.1 * (interest(g.dollars) - interest(g.dollars - price))
+    # Discount missed interest and rental payments over two antes.
+    horizon = 6 if objective == "endless" else min(6, max(1, 3 * (9 - g.ante)))
+    green = g.player_view(0)["run"]["back"] == "b_green"
+
+    def projection(cash, rental):
+        projected = 0
+        for turn in range(horizon):
+            interest = 0 if green else min(5, max(0, cash // 5))
+            income = interest - 3 * int(rental)
+            projected += income * (0.8**turn)
+            cash += income + 4
+        return projected
+
+    cost = 0.35 * price + 0.45 * (
+        projection(g.dollars, False) - projection(g.dollars - price, c.rental)
+    )
     if price and g.jokers and g.dollars - price < program.reserve:
         cost += 3
     key = c.key
@@ -214,7 +244,7 @@ def purchase(g, a, program, objective):
                 program, g, "scaling"
             )
         if c.rental:
-            value += weight(program, g, "rental") - 3
+            value += weight(program, g, "rental")
         if c.perishable:
             value -= 1
     elif key.startswith("p_"):

@@ -153,7 +153,7 @@ def compare(base, trial, objective):
     }
 
 
-def evaluate(job, spec, base, trial, model=None):
+def evaluate(job, spec, base, trial, model=None, base_model=None):
     split = "heldout" if spec.kind == "final" else "development"
     if split == "heldout" and (spec.games != 128 or spec.stake != 8):
         raise ValueError("Final protocol requires 128 games at stake 8")
@@ -165,6 +165,7 @@ def evaluate(job, spec, base, trial, model=None):
         split=split,
         seeds=seedset,
         baseline=base.model_dump(),
+        base_model=base_model,
         candidate=trial.model_dump(),
         model=model,
     )
@@ -183,7 +184,7 @@ def evaluate(job, spec, base, trial, model=None):
             spec,
             seed,
             base if s == "baseline" else trial,
-            None if s == "baseline" else model,
+            base_model if s == "baseline" else model,
             False,
         )
         for s, seed in keys
