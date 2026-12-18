@@ -1,0 +1,195 @@
+"""Versioned paired experiments. Only summaries go to the scientist."""
+
+import hashlib, math, statistics, json
+from concurrent.futures import ProcessPoolExecutor
+from collections import Counter, defaultdict
+from itertools import combinations
+from importlib.metadata import version
+from pathlib import Path
+from jackdaw.engine.actions import PlayHand, SwapJokersRight, encode_action
+from .arena import Arena
+from .store import HOME, ROOT, log, events
+from .search import decide
+
+PROTOCOL = "paired-v1"
+
+
+def seeds(split, n):
+    prefix = {"training": "T", "development": "D", "heldout": "H"}[split]
+    # Distinct domains and no collisions within the first 128 games.
+    return [
+        prefix
+        + hashlib.sha256(f"{PROTOCOL}/{split}/{i}".encode()).hexdigest()[:7].upper()
+        for i in range(n)
+    ]
+
+
+def qualification():
+    digest = hashlib.sha256((ROOT / "scripts/qualify.py").read_bytes()).hexdigest()
+    for path in sorted(HOME.glob("qualified-*.json"), reverse=True):
+        report = json.loads(path.read_text())
+        if (
+            report["engine"] == version("jackdaw")
+            and report["script"] == digest
+            and len(report["runs"]) == 5
+            and all(r["terminal"] and not r["reconciled"] for r in report["runs"])
+        ):
+            return path.name
+    raise RuntimeError("Run scripts/qualify.py against this build before experiments")
+
+
+def play(args):
+    spec, seed, program, model, collect = args
+    arena = Arena(spec.deck, spec.stake, seed)
+    net = None
+    if model:
+        from .train import predictor
+
+        net = predictor(model)
+    examples = [] if collect else None
+    trace = []
+    totals = defaultdict(float)
+    cash = []
+    swapped = False
+    peak = 0
+    for _ in range(1800):
+        if arena.done(spec.objective):
+            break
+        act = decide(
+            arena.observe(), program, spec.objective, not swapped, net, examples
+        )
+        swapped = isinstance(act, SwapJokersRight)
+        ante = arena.game.ante
+        arena.step(act)
+        trace.append(encode_action(act))
+        if isinstance(act, PlayHand) and arena.game.last_score:
+            score = arena.game.last_score.total
+            peak = max(peak, score)
+            totals[ante] += score
+        if trace[-1][0] == "CashOut":
+            cash.append(arena.game.dollars)
+    if not arena.done(spec.objective):
+        raise RuntimeError("Step budget exceeded, trial censored")
+    g = arena.game
+    return dict(
+        seed=seed,
+        deck=spec.deck,
+        stake=spec.stake,
+        won=g.won,
+        ante=g.ante,
+        round=g.round,
+        total=sum(totals.values()),
+        peak=peak,
+        scaling=dict(totals),
+        cash=cash,
+        build=[c.key for c in g.jokers],
+        steps=len(trace),
+        actions=trace,
+    ), examples
+
+
+def batch(spec, items):
+    if spec.workers == 1:
+        yield from map(play, items)
+    else:
+        with ProcessPoolExecutor(spec.workers) as pool:
+            yield from pool.map(play, items)
+
+
+def wilson(w, n):
+    p = w / n
+    z = 1.95996398454
+    center = p + z * z / (2 * n)
+    half = z * math.sqrt((p * (1 - p) + z * z / (4 * n)) / n)
+    return [
+        max(0, (center - half) / (1 + z * z / n)),
+        min(1, (center + half) / (1 + z * z / n)),
+    ]
+
+
+def summary(rows):
+    n = len(rows)
+    wins = sum(r["won"] for r in rows)
+    mean = lambda k: statistics.mean(r[k] for r in rows)
+    pairs = Counter(
+        " + ".join(p) for r in rows for p in combinations(sorted(r["build"]), 2)
+    )
+    return dict(
+        n=n,
+        wins=wins,
+        win_rate=wins / n,
+        ci95=wilson(wins, n),
+        mean_ante=mean("ante"),
+        ante_sd=statistics.pstdev(r["ante"] for r in rows),
+        max_ante=max(r["ante"] for r in rows),
+        failures=dict(Counter(r["ante"] for r in rows if not r["won"])),
+        mean_score=mean("total"),
+        peak=max(r["peak"] for r in rows),
+        common_pairs=pairs.most_common(5),
+    )
+
+
+def compare(base, trial, objective):
+    metric = "won" if objective == "gold" else "ante"
+    d = [b[metric] - a[metric] for a, b in zip(base, trial, strict=True)]
+    up = sum(x > 0 for x in d)
+    down = sum(x < 0 for x in d)
+    n = up + down
+    p = min(1, 2 * sum(math.comb(n, i) for i in range(min(up, down) + 1)) / 2**n)
+    return dict(
+        metric=metric,
+        delta=statistics.mean(d),
+        better=up,
+        worse=down,
+        sign_p=p,
+        regression=down > up and p < 0.05,
+        retain=up > down and p < 0.05 and sum(d) > 0,
+        baseline=summary(base),
+        candidate=summary(trial),
+    )
+
+
+def evaluate(job, spec, base, trial, model=None):
+    split = "heldout" if spec.kind == "final" else "development"
+    if split == "heldout" and (spec.games != 128 or spec.stake != 8):
+        raise ValueError("Final protocol requires 128 games at stake 8")
+    seedset = seeds(split, spec.games)
+    log(
+        job,
+        "protocol",
+        version=PROTOCOL,
+        split=split,
+        seeds=seedset,
+        baseline=base.model_dump(),
+        candidate=trial.model_dump(),
+        model=model,
+    )
+    previous = {
+        (e["payload"]["side"], e["payload"]["seed"]): e["payload"]
+        for e in events(job, "game", 1000)
+    }
+    keys = [
+        (s, seed)
+        for seed in seedset
+        for s in ("baseline", "candidate")
+        if (s, seed) not in previous
+    ]
+    items = [
+        (
+            spec,
+            seed,
+            base if s == "baseline" else trial,
+            None if s == "baseline" else model,
+            False,
+        )
+        for s, seed in keys
+    ]
+    for key, (row, _) in zip(keys, batch(spec, items), strict=True):
+        previous[key] = row
+        log(job, "game", side=key[0], progress=len(previous) / (2 * spec.games), **row)
+    results = compare(
+        *[[previous[s, seed] for seed in seedset] for s in ("baseline", "candidate")],
+        spec.objective,
+    )
+    log(job, "results", split=split, **results)
+    return results

@@ -1,0 +1,59 @@
+from balatro_lab import store as s
+from balatro_lab.evaluate import compare, seeds, wilson, play
+from balatro_lab.search import Program
+from balatro_lab.train import train, predictor
+
+
+def test_splits():
+    assert (
+        len(
+            set(
+                sum(
+                    (
+                        seeds(split, 128)
+                        for split in ["training", "development", "heldout"]
+                    ),
+                    [],
+                )
+            )
+        )
+        == 384
+    )
+    assert wilson(0, 10)[1] > 0.27
+    row = dict(ante=1, won=False, total=100, peak=20, build=[])
+    loss = [row] * 10
+    win = [dict(row, won=True)] * 10
+    assert compare(loss, win, "gold")["retain"]
+    assert compare(win, loss, "gold")["regression"]
+    assert not compare(win, loss, "endless")["retain"]
+
+
+def test_repeatable():
+    args = (s.Spec(), "DEVLIVE", Program(samples=1), None, False)
+    assert play(args) == play(args)
+
+
+def test_resume_training(tmp_path, monkeypatch):
+    monkeypatch.setattr(s, "HOME", tmp_path)
+    monkeypatch.setattr("balatro_lab.train.HOME", tmp_path)
+    s.init()
+    spec = s.Spec(epochs=2, device="cpu", workers=1, games=2)
+    job = s.submit(spec)
+    original = s.log
+
+    def interrupt(*args, **kwargs):
+        original(*args, **kwargs)
+        if args[1] == "checkpoint":
+            raise InterruptedError
+
+    import pytest
+
+    with monkeypatch.context() as m:
+        m.setattr("balatro_lab.train.log", interrupt)
+        with pytest.raises(InterruptedError):
+            train(job, spec, Program(samples=0))
+    train(job, spec, Program(samples=0))
+    assert s.events(job, "resumed")[0]["payload"]["epoch"] == 1
+    assert len(s.events(job, "checkpoint")) == 2
+    assert len(predictor(job)([[1] * 10])) == 1
+    predictor.cache_clear()
