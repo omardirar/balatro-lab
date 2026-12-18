@@ -1,7 +1,8 @@
-"""Database configuration and connection handling."""
+"""Legacy catalogue. Existing databases remain available through DATABASE_URL."""
 
 import os
-
+from datetime import UTC, datetime
+from pathlib import Path
 from sqlalchemy import (
     Column,
     DateTime,
@@ -10,146 +11,83 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    create_engine,
+    JSON,
+    inspect,
 )
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
 
-# Get database URL from environment or use default
-db_url = os.environ.get("DATABASE_URL", "sqlite+aiosqlite:///backend/balatro_lab.db")
+HOME = Path(os.getenv("LAB_HOME", "data")).resolve()
+db_url = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{HOME}/catalog.db")
+if not db_url.startswith("sqlite+aiosqlite:///"):
+    raise ValueError("Local SQLite required")
+engine = create_async_engine(db_url)
+AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
-# Create async engine for SQLite
-engine = create_async_engine(
-    db_url,
-    connect_args={"check_same_thread": False},  # Allow multiple threads in SQLite
-    pool_size=5,
-    max_overflow=10,
-    pool_timeout=30,
-)
 
-# Create sync wrapper for convenience (used by some SQLAlchemy features)
-sync_engine = create_engine(
-    db_url.replace("sqlite+aiosqlite://", "sqlite://"),
-    connect_args={"check_same_thread": False},
-    pool_size=5,
-    max_overflow=10,
-)
+def now():
+    return datetime.now(UTC)
 
-# Create base for declarative models
+
 class Base(DeclarativeBase):
-    pass
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=now)
+    status = Column(String, default="pending")
 
-
-# ============== SQLAlchemy ORM Models ==============
 
 class Agent(Base):
-    """Represents an AI agent in the system."""
     __tablename__ = "agents"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(255), nullable=False)
-    type = Column(String(100), nullable=False)
-    capabilities = Column(Text, nullable=True)  # JSON array string
-    initial_prompt = Column(Text, nullable=True)
-    status = Column(String(50), default="idle")
-    created_at = Column(DateTime(timezone=True), nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=True)
-
-    __table_args__: dict[str, bool] = {"sqlite_autoincrement": True}
+    name = Column(String, nullable=False)
+    type = Column(String, nullable=False)
+    capabilities = Column(JSON)
+    initial_prompt = Column(Text)
+    status = Column(String, default="idle")
+    updated_at = Column(DateTime, default=now, onupdate=now)
 
 
 class Task(Base):
-    """Represents a research task."""
     __tablename__ = "tasks"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    title = Column(String(500), nullable=False)
-    description = Column(Text, nullable=True)
-    priority = Column(Integer, default=0)
-    status = Column(String(50), default="pending")
-    agent_id = Column(Integer, ForeignKey("agents.id"), nullable=True)
-    estimated_duration_seconds = Column(Integer, nullable=True)
-    completed_at = Column(DateTime(timezone=True), nullable=True)
-    result_data = Column(Text, nullable=True)
-
-    __table_args__: dict[str, bool] = {"sqlite_autoincrement": True}
+    title = Column(String, nullable=False)
+    description = Column(Text)
+    priority = Column(Integer)
+    agent_id = Column(Integer, ForeignKey("agents.id"))
+    estimated_duration_seconds = Column(Integer)
+    completed_at = Column(DateTime)
+    result_data = Column(Text)
 
 
 class Experiment(Base):
-    """Represents a research experiment."""
     __tablename__ = "experiments"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(255), nullable=False)
+    name = Column(String, nullable=False)
     goal = Column(Text, nullable=False)
-    config = Column(Text, nullable=True)  # JSON string
-    status = Column(String(50), default="planning")
-    results = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=True)
-
-    __table_args__: dict[str, bool] = {"sqlite_autoincrement": True}
+    config = Column(Text)
+    results = Column(Text)
 
 
 class Benchmark(Base):
-    """Represents a benchmark configuration."""
     __tablename__ = "benchmarks"
+    name = Column(String, nullable=False)
+    parameters = Column(JSON, nullable=False)
+    score = Column(Float)
+    details = Column("metadata", Text)
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(255), nullable=False)
-    parameters = Column(Text, nullable=False)  # JSON string
-    score = Column(Float, nullable=True)
-    metadata = Column(Text, nullable=True)  # JSON string
-    created_at = Column(DateTime(timezone=True), nullable=True)
 
-    __table_args__ = {"sqlite_autoincrement": True}
+def migrate(conn):
+    Base.metadata.create_all(conn)
+    for table, column, kind in [
+        ("tasks", "created_at", "DATETIME"),
+        ("benchmarks", "status", "TEXT"),
+    ]:
+        if column not in {x["name"] for x in inspect(conn).get_columns(table)}:
+            conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 async def init_db():
-    """Initialize database tables."""
+    HOME.mkdir(exist_ok=True, parents=True)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-
-async def get_connection():
-    """Get a database connection context manager."""
-    from sqlalchemy.ext.asyncio import AsyncContextManager
-    
-    return AsyncContextManager(engine)
-
-
-# Async session factory
-AsyncSessionLocal = async_sessionmaker(
-    bind=engine,
-    expire_on_commit=False,
-    class_=AsyncSession,
-)
-
-SyncSessionLocal = sessionmaker(
-    bind=sync_engine,
-    autocommit=False,
-    autoflush=False,
-    class_=sessionmaker,
-)
+        await conn.run_sync(migrate)
 
 
 async def get_db():
-    """Dependency function for getting database session."""
     async with AsyncSessionLocal() as session:
-        try:
-            yield session
-        finally:
-            pass
-
-
-__all__ = [
-    "Agent",
-    "AsyncSessionLocal",
-    "Base",
-    "Benchmark",
-    "Experiment",
-    "Task",
-    "engine",
-    "get_db",
-    "init_db",
-    "sync_engine",
-]
+        yield session

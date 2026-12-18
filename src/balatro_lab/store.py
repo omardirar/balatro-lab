@@ -1,0 +1,183 @@
+"""Single writer transactions. Task state is mutable, evidence is append-only."""
+
+import json, os, sqlite3, time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
+
+ROOT = Path(__file__).resolve().parents[2]
+HOME = Path(os.environ.get("LAB_HOME", ROOT / "data")).resolve()
+
+
+class Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["cycle", "benchmark", "train", "final"] = "cycle"
+    objective: Literal["gold", "endless"] = "gold"
+    deck: Literal[
+        "red",
+        "blue",
+        "yellow",
+        "green",
+        "black",
+        "magic",
+        "nebula",
+        "ghost",
+        "abandoned",
+        "checkered",
+        "zodiac",
+        "painted",
+        "anaglyph",
+        "plasma",
+        "erratic",
+    ] = "red"
+    stake: int = Field(8, ge=1, le=8)
+    games: int = Field(6, ge=2, le=128)
+    workers: int = Field(2, ge=1, le=6)
+    epochs: int = Field(5, ge=1, le=100)
+    lr: float = Field(0.003, ge=0.00001, le=0.05)
+    device: Literal["auto", "cpu", "cuda"] = "auto"
+    model: int | None = Field(None, gt=0)
+    priority: int = Field(1, ge=0, le=5)
+    after: int | None = Field(None, gt=0)
+    delay: int = Field(0, ge=0, le=86400)
+    retries: int = Field(1, ge=0, le=3)
+    timeout: int = Field(1800, ge=30, le=86400)
+
+
+@contextmanager
+def db():
+    HOME.mkdir(exist_ok=True, parents=True)
+    conn = sqlite3.connect(HOME / "research.db", timeout=15)
+    conn.row_factory = sqlite3.Row
+    try:
+        with conn:
+            conn.execute("pragma foreign_keys=on")
+            conn.execute("begin immediate")
+            yield conn
+    finally:
+        conn.close()
+
+
+def init():
+    with db() as c:
+        version = c.execute("pragma user_version").fetchone()[0]
+        if version > 1:
+            raise RuntimeError("Newer schema")
+        if version == 0:
+            c.execute("""create table jobs(id integer primary key, spec text not null,
+            status text default 'queued', priority int,parent int references jobs,
+            due real,attempt int default 0, created real)""")
+            c.execute("""create table events(id integer primary key, job int references jobs,
+            kind text, payload text, created real)""")
+            c.execute("create index history on events(job,kind)")
+            for op in ("update", "delete"):
+                c.execute(f"""create trigger immutable_{op} before {op} on events
+                begin select raise(abort,'append only'); end""")
+            c.execute(
+                "create table control(id integer primary key, schedule text,heartbeat real)"
+            )
+            c.execute("insert into control values(1,null,0)")
+            c.execute("pragma user_version=1")
+
+
+def record(c, job, kind, data):
+    return c.execute(
+        "insert into events(job,kind,payload,created) values(?,?,?,?)",
+        (job, kind, json.dumps(data, allow_nan=False), time.time()),
+    ).lastrowid
+
+
+def log(job, kind, **data):
+    with db() as c:
+        return record(c, job, kind, data)
+
+
+def events(job=None, kind=None, limit=100, before=None):
+    with db() as c:
+        rows = c.execute(
+            """select * from events where (? is null or job=?) and
+        (? is null or kind=?) and (? is null or id<?) order by id desc limit ?""",
+            (job, job, kind, kind, before, before, limit),
+        ).fetchall()
+    return [dict(dict(r), payload=json.loads(r["payload"])) for r in rows]
+
+
+def enqueue(c, spec):
+    if (
+        spec.after
+        and not c.execute("select 1 from jobs where id=?", (spec.after,)).fetchone()
+    ):
+        raise ValueError("Missing dependency")
+    job = c.execute(
+        "insert into jobs(spec,priority,parent,due,created) values(?,?,?,?,?)",
+        (
+            spec.model_dump_json(),
+            spec.priority,
+            spec.after,
+            time.time() + spec.delay,
+            time.time(),
+        ),
+    ).lastrowid
+    record(c, job, "queued", spec.model_dump())
+    return job
+
+
+def submit(spec):
+    with db() as c:
+        return enqueue(c, spec)
+
+
+def cancel(job):
+    with db() as c:
+        if not c.execute(
+            "update jobs set status='cancelled' where id=? and status in ('queued','running')",
+            (job,),
+        ).rowcount:
+            raise ValueError("No active job")
+        record(c, job, "cancelled", {})
+
+
+def fail(c, row, error):
+    retry = row["attempt"] <= Spec.model_validate_json(row["spec"]).retries
+    state = "queued" if retry else "failed"
+    record(
+        c,
+        row["id"],
+        "retry" if retry else "failed",
+        {"error": error, "attempt": row["attempt"]},
+    )
+    c.execute(
+        "update jobs set status=?,due=? where id=?",
+        (state, time.time() + 2 ** row["attempt"], row["id"]),
+    )
+
+
+def recover():
+    # Only under the worker lock.
+    with db() as c:
+        for row in c.execute("select * from jobs where status='running'").fetchall():
+            fail(c, row, "Worker interrupted")
+
+
+def claim():
+    with db() as c:
+        c.execute("update control set heartbeat=?", (time.time(),))
+        for r in c.execute("""select id from jobs where status='queued' and parent in
+            (select id from jobs where status in ('failed','cancelled','blocked'))""").fetchall():
+            c.execute("update jobs set status='blocked' where id=?", tuple(r))
+            record(c, r[0], "blocked", {})
+        row = c.execute(
+            """select * from jobs where status='queued' and due<=? and
+          (parent is null or parent in (select id from jobs where status='done'))
+          order by priority desc,id limit 1""",
+            (time.time(),),
+        ).fetchone()
+        if not row:
+            return
+        c.execute(
+            "update jobs set status='running',attempt=attempt+1 where id=?",
+            (row["id"],),
+        )
+        record(c, row["id"], "running", {"attempt": row["attempt"] + 1})
+        return row["id"], Spec.model_validate_json(row["spec"])

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 # ============== Agent Models ==============
 
+
 class AgentBase(BaseModel):
     name: str = Field(..., description="Unique agent identifier")
     type: str = Field(..., description="Agent type (e.g., 'strategist', 'analyzer')")
@@ -35,11 +36,16 @@ class AgentResponse(AgentBase):
 
 # ============== Task Models ==============
 
+
 class TaskBase(BaseModel):
     title: str = Field(..., description="Task title")
     description: str | None = None
-    priority: int = Field(default=1, ge=0, le=5, description="Priority 0-5, higher is more urgent")
-    status: str = Field(default="pending", pattern="^(pending|running|completed|failed)$")
+    priority: int = Field(
+        default=1, ge=0, le=5, description="Priority 0-5, higher is more urgent"
+    )
+    status: str = Field(
+        default="pending", pattern="^(pending|running|completed|failed)$"
+    )
 
 
 class TaskCreate(TaskBase):
@@ -65,6 +71,7 @@ class TaskResponse(TaskBase):
 
 # ============== Experiment Models ==============
 
+
 class ExperimentBase(BaseModel):
     name: str = Field(..., description="Experiment identifier")
     goal: str = Field(..., description="Research goal or hypothesis")
@@ -85,6 +92,7 @@ class ExperimentResponse(ExperimentBase):
 
 
 # ============== Benchmark Models ==============
+
 
 class BenchmarkBase(BaseModel):
     name: str = Field(..., description="Benchmark identifier")

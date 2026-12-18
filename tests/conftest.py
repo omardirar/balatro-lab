@@ -1,18 +1,16 @@
-"""Pytest fixtures and configuration for Balatro Lab API tests."""
-
+import os
+import tempfile
+from fastapi.testclient import TestClient
 import pytest
-from httpx import AsyncClient
+
+tmp = tempfile.TemporaryDirectory()
+os.environ["LAB_HOME"] = tmp.name
+os.environ.pop("DATABASE_URL", None)
 
 
 @pytest.fixture
-async def api_client():
-    """Async client for making HTTP requests to the API.
-    
-    Note: In production, use a real server instance.
-    For development/testing, this fixture creates a mock client.
-    """
-    # The actual implementation would start the uvicorn server
-    # For now, we'll note that tests need a running server
-    pytest.skip("Server not running - integration tests require uvicorn")
-    yield AsyncClient
+def client():
+    from backend.app import app
 
+    with TestClient(app) as c:
+        yield c
