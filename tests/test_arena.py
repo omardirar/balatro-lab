@@ -47,3 +47,29 @@ def test_same_policy_on_bridge():
         assert direct.game.chips == shadow.game.chips
         if direct.done("gold"):
             break
+
+
+def test_endless_continues_beyond_win_screen():
+    # Transition fixture only. No assisted game is sent to the experiment ledger.
+    from jackdaw.engine.actions import CashOut, NextRound
+
+    arena = Arena("red", 1, "ENDTEST")
+    for _ in range(170):
+        g = arena.game
+        if g.won:
+            break
+        if g.phase == "selecting_hand":
+            g.debug_set(chips=g.blind.chips - 1)
+            arena.step(PlayHand((0, 1, 2, 3, 4)))
+        else:
+            arena.step(
+                {
+                    "shop": NextRound(),
+                    "blind_select": SelectBlind(),
+                    "round_eval": CashOut(),
+                }[g.phase]
+            )
+    assert arena.done("gold") and not arena.done("endless")
+    assert arena.game.ante == 9
+    arena.step(CashOut())
+    assert arena.game.phase == "shop"
