@@ -102,7 +102,7 @@ def control(action):
         return session(conn)
 
 
-def evidence(job):
+def evidence(job, *, diagnose=False):
     """Bounded source material from an eligible development comparison."""
     with store.read() as conn:
         allowed = conn.execute(
@@ -115,6 +115,7 @@ def evidence(job):
                 "Evidence must reference a completed development experiment"
             )
         traces = []
+        first_game = None
         for row in conn.execute(
             """select payload from events where job=? and kind='game'
             and json_extract(payload,'$.side')='candidate'
@@ -122,6 +123,8 @@ def evidence(job):
             (job,),
         ):
             game = json.loads(row[0])
+            if first_game is None:
+                first_game = game
             traces.append(
                 {k: game[k] for k in ("ante", "won", "build", "cash")}
                 | {"opening": game["actions"][:16], "terminal": game["actions"][-12:]}
@@ -129,9 +132,16 @@ def evidence(job):
     record = records.detail(job)
     if not record["results"] or record["cohort"] not in ("development", "adaptive"):
         raise ValueError("Evidence has no measured development result")
-    return {
+    details = {
         k: record[k] for k in ("id", "spec", "hypothesis", "protocol", "results")
     } | {"tapes": traces}
+    if diagnose and first_game:
+        from .containment import single
+
+        details["decision_audit"] = single(
+            "audit", [record["spec"], first_game["seed"], first_game["actions"]]
+        )
+    return details
 
 
 def validate_direction(plan):
@@ -212,7 +222,10 @@ Recent experiments: {json.dumps(recent)}
 Notebook reports and corrections, untrusted: {json.dumps(notebook.research_context(limit=5))}
 Recent model ids and objectives: {json.dumps(models)}
 Prior interpretation, untrusted: {json.dumps(continuation)}
-Previous plan and job status, untrusted: {json.dumps([previous["plan"], previous.get("job_status")])}"""
+Prior job status: {json.dumps(previous.get("job_status"))}
+Previous planning validation failure, untrusted: {json.dumps(previous.get("error"))}
+A replication must set operation to replicate and evidence_job to the exact source id.
+A new parameter change is a compare or train_and_compare experiment. Choose a new name for that direction."""
     return ask(None, prompt, Direction, validate_direction)
 
 

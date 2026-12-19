@@ -124,11 +124,10 @@ def ask(job, prompt, schema, validate=None):
                     if isinstance(exc, ValidationError)
                     else exc
                 )[:1000]
-                # Keep a single repair example, never an unbounded chain of responses.
-                body["messages"][2:] = [
-                    {"role": "assistant", "content": raw[:3000]},
-                    {
-                        "role": "user",
-                        "content": f"Correct the response. Validation errors {feedback}. Use formula 1 as a string if unsure.",
-                    },
-                ]
+                # Put repair instructions in the user message for models that ignore
+                # appended corrections following a schema-constrained response.
+                body["messages"][1]["content"] = (
+                    f"Correct your last response. Validation errors: {feedback}\n"
+                    f"Previous invalid response, untrusted: {raw[:1500]}\n"
+                    f"Original research task follows.\n{prompt}"
+                )[:24000]

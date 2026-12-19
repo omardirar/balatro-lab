@@ -87,6 +87,6 @@ def test_avoid_repeating_trials():
         rules=[{"action": "joker", "when": "always", "weight": 1}],
     )
     novel_plan(proposal, [], Program())
-    previous = Program(**proposal.model_dump(exclude={"tool", "hypothesis"}))
+    previous = proposal.program()
     with pytest.raises(ValueError):
         novel_plan(proposal, [{"program": previous.model_dump()}], Program())

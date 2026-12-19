@@ -16,7 +16,7 @@ from .evaluate import batch, seeds
 from .store import HOME, events, log, read, record_once
 
 
-def network(width=10):
+def network(width=10, architecture="shared"):
     from torch import nn
 
     if width == 10:
@@ -29,6 +29,11 @@ def network(width=10):
             super().__init__()
             self.deck = nn.Embedding(len(DECKS), 8)
             self.stake = nn.Embedding(8, 4)
+            self.adapters = (
+                nn.Embedding(len(DECKS), 24) if architecture == "adapters" else None
+            )
+            if self.adapters is not None:
+                nn.init.zeros_(self.adapters.weight)
             self.layers = nn.Sequential(
                 nn.Linear(width + 10, 64),
                 nn.SiLU(),
@@ -42,9 +47,18 @@ def network(width=10):
 
             deck = self.deck(rows[..., 10].long())
             stake = self.stake(rows[..., 11].long())
-            return self.layers(
-                torch.cat((rows[..., :10], deck, stake, rows[..., 12:]), dim=-1)
-            )
+            combined = torch.cat((rows[..., :10], deck, stake, rows[..., 12:]), dim=-1)
+            output = self.layers(combined)
+            if self.adapters is not None:
+                import math
+
+                residual = self.adapters(rows[..., 10].long()).reshape(
+                    *rows.shape[:-1], 12, 2
+                )
+                output = output + (residual * combined[..., :12, None]).sum(
+                    -2
+                ) / math.sqrt(12)
+            return output
 
     return ContextualNetwork()
 
@@ -242,6 +256,7 @@ def train(job, spec, teacher):
             job,
             "model",
             objective=spec.objective,
+            architecture=spec.architecture,
             teacher=teacher.model_dump(),
             **events(job, "checkpoint", 1)[0]["payload"],
         )
@@ -276,7 +291,7 @@ def fit(spec, rows, start, saved):
         torch.cuda.set_per_process_memory_fraction(0.20)
     validate_rows(rows)
     features = len(rows[0][0][0])
-    net = network(features).to(device)
+    net = network(features, spec.architecture).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=spec.lr)
     if saved:
         checkpoint = load_checkpoint(saved, device)
@@ -309,6 +324,7 @@ def fit(spec, rows, start, saved):
                 "optimizer": opt.state_dict(),
                 "epoch": epoch,
                 "features": features,
+                "architecture": spec.architecture,
             },
             tmp,
         )
@@ -332,7 +348,7 @@ def predictor(job):
     torch.set_num_threads(1)
     checkpoint = load_checkpoint(INPUT_MODELS[job], "cpu")
     width = checkpoint.get("features", 10)
-    net = network(width)
+    net = network(width, checkpoint.get("architecture", "shared"))
     net.load_state_dict(checkpoint["weights"])
     net.eval()
 

@@ -43,6 +43,7 @@ class Spec(BaseModel):
     games: int = Field(6, ge=2, le=128)
     workers: int = Field(2, ge=1, le=6)
     universal: bool = False
+    architecture: Literal["shared", "adapters"] = "shared"
     epochs: int = Field(5, ge=1, le=100)
     lr: float = Field(0.003, ge=0.00001, le=0.05)
     device: Literal["auto", "cpu", "cuda"] = "auto"

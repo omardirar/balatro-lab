@@ -17,7 +17,7 @@ MAX_RECORD = 4 << 20
 
 
 def sandbox_command(op: str, gpu: bool) -> list[str]:
-    if op not in {"play", "fit", "verify", "regression", "probe", "score"}:
+    if op not in {"play", "fit", "verify", "audit", "regression", "probe", "score"}:
         raise ValueError("Unknown compute operation")
     args = [
         "/usr/bin/bwrap",

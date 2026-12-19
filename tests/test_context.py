@@ -4,7 +4,7 @@ from jackdaw.engine.actions import SelectBlind
 
 from balatro_lab.arena import Arena
 from balatro_lab.context import DECKS, FEATURES, Context
-from balatro_lab.evaluate import play
+from balatro_lab.evaluate import audit_tape, play
 from balatro_lab.search import Program, decide
 from balatro_lab.store import Spec
 from balatro_lab.train import validate_rows
@@ -39,6 +39,9 @@ def test_context_survives_replay():
     game, _ = play(args)
     assert game["context"] == Context("green", 8, "gold").record()
     assert play(args, tape=game["actions"])[0] == game
+    audit = audit_tape(args[0], args[1], game["actions"])["last_hand"]
+    assert audit["chosen_low"] <= audit["best_low"][0]
+    assert audit["actual"] >= audit["chosen_low"]
 
 
 def test_universal_training_roster_is_balanced_and_pinned(tmp_path, monkeypatch):

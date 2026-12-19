@@ -18,7 +18,7 @@ from jackdaw.engine.actions import (
 from .arena import Arena
 from .containment import invoke
 from .context import DECKS, Context
-from .search import decide
+from .search import decide, plays
 from .store import HOME, ROOT, events, log, record_once
 
 PROTOCOL = "paired-v1"
@@ -101,6 +101,59 @@ def play(args, tape=None):
         "steps": len(trace),
         "actions": trace,
     }, examples
+
+
+def audit_tape(spec, seed, tape):
+    """Expose the last hand's simulator previews and the last visible shop decision."""
+    arena = Arena(spec.deck, spec.stake, seed)
+    last_hand = None
+    last_shop = None
+    terminal_play = max(
+        (i for i, entry in enumerate(tape) if entry[0] == "PlayHand"), default=-1
+    )
+    for i, entry in enumerate(tape):
+        game = arena.game
+        action = decode_action(entry)
+        if i == terminal_play:
+            view = arena.observe()
+            last_hand = {
+                "step": i,
+                "ante": game.ante,
+                "blind": view["blind"].get("name"),
+                "target": max(0, game.blind.chips - game.chips),
+                "hands_left": game.hands_left,
+                "discards_left": game.discards_left,
+                "hand": [card["front"] for card in view["hand"]],
+                "chosen": entry,
+                "chosen_low": None,
+                "best_low": None,
+            }
+        elif game.phase == "shop":
+            last_shop = {
+                "step": i,
+                "ante": game.ante,
+                "cash": game.dollars,
+                "options": [
+                    {"key": card.key, "cost": card.cost, "rental": card.rental}
+                    for card in game.shop_jokers
+                ],
+                "jokers": [card.key for card in game.jokers],
+                "chosen": entry,
+            }
+        if last_hand and last_hand["step"] == i:
+            # Reconstruct only from public state. The real draw order never enters preview search.
+            from jackdaw.core import Game
+
+            visible = Game.from_player_view(view, seed="AUDIT")
+            last_hand["chosen_low"] = visible.preview_play(
+                action.card_indices, rolls="low"
+            ).total
+            score, cards = max(plays(visible), default=(0, ()))
+            last_hand["best_low"] = [score, cards]
+        arena.step(action)
+        if last_hand and last_hand["step"] == i and game.last_score:
+            last_hand["actual"] = game.last_score.total
+    return {"last_hand": last_hand, "last_shop": last_shop}
 
 
 def batch(spec, items):

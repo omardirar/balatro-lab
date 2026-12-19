@@ -124,6 +124,14 @@ def main():
 
         INPUT_MODELS[1] = data["weights"]
         emit(predictor(1)(data["rows"]))
+    elif op == "audit":
+        from .evaluate import audit_tape
+        from .store import Spec
+
+        spec, seed, tape = data
+        if not 1 <= len(tape) <= 1800:
+            raise ValueError("Unexpected replay length")
+        emit(audit_tape(Spec.model_validate(spec), seed, tape))
     elif op == "verify":
         from .evaluate import play
         from .store import Spec

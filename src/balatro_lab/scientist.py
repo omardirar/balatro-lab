@@ -42,10 +42,16 @@ class Proposal(ScientificText):
     samples: int = Field(ge=0, le=4)
     beam: int = Field(ge=1, le=4)
     reserve: int = Field(ge=0, le=12)
+    architecture: Literal["shared", "adapters"] = "shared"
     shop: Literal["legacy", "build"] = "legacy"
     rollout: Literal["score", "survival"] = "score"
     consumables: Literal["first", "preview"] = "first"
     rules: list[Rule] = Field(max_length=5)
+
+    def program(self):
+        return Program(
+            **self.model_dump(exclude={"hypothesis", "tool", "architecture"})
+        )
 
 
 class Review(ScientificText):
@@ -96,9 +102,14 @@ def once(job, kind, fn):
 
 
 def novel_plan(plan, memory, baseline):
-    candidate = Program(**plan.model_dump(exclude={"hypothesis", "tool"}))
-    if candidate == baseline or any(
-        candidate == Program.model_validate(row["program"]) for row in memory
+    candidate = Program(
+        **plan.model_dump(exclude={"hypothesis", "tool", "architecture"})
+    )
+    if plan.architecture != "shared" and plan.tool != "train_and_compare":
+        raise ValueError("An architectural candidate needs a training experiment")
+    if plan.tool == "compare" and (
+        candidate == baseline
+        or any(candidate == Program.model_validate(row["program"]) for row in memory)
     ):
         raise ValueError(
             "Policy already tested. Try a new shop reserve, scaling purchase or rental penalty and update your hypothesis."
@@ -180,7 +191,7 @@ def run(job, spec):
         directions = events(job, "direction", 1)
         direction = directions[0]["payload"] if directions else {}
         source_job = direction.get("evidence_job")
-        sources = evidence(source_job) if source_job else {}
+        sources = evidence(source_job, diagnose=True) if source_job else {}
         if direction.get("operation") == "replicate":
             replication = source_job
             protocol = sources["protocol"]
@@ -198,7 +209,7 @@ def run(job, spec):
                 prior = ""
             prompt = f"""You are the local Balatro scientist. Propose one testable rule program for {key}.
     Gold maximizes win probability through ante 8. Endless maximizes terminal ante. Compare paired development games only.
-    You can compare or train_and_compare a neural reranker. samples=0 is greedy, higher values average hypothetical draws. beam limits top play branches. reserve is dollars protected after first Joker. Write rules as conditional additive utilities. Positive weights encourage purchases or discards. Scaling means scaling jokers. Negative rental discourages rental purchases. Each rule may include a formula string multiplying weight. Write arithmetic using only ante, cash, hands, discards, jokers (count), constants up to 20 and + - * parentheses or binary min/max. Example "1 - 0.1 * ante". The utility adjustment is clamped to [-5,5]. Gold is a difficulty level, not a Joker. Discard weights only matter with samples above zero. Compare a single change where possible. Do not claim a result.
+    You can compare or train_and_compare a neural reranker. For training choose shared or adapters, which adds a small deck-specific residual over shared embeddings. samples=0 is greedy, higher values average hypothetical draws. beam limits top play branches. reserve is dollars protected after first Joker. Write rules as conditional additive utilities. Positive weights encourage purchases or discards. Scaling means scaling jokers. Negative rental discourages rental purchases. Each rule may include a formula string multiplying weight. Write arithmetic using only ante, cash, hands, discards, jokers (count), constants up to 20 and + - * parentheses or binary min/max. Example "1 - 0.1 * ante". The utility adjustment is clamped to [-5,5]. Gold is a difficulty level, not a Joker. Discard weights only matter with samples above zero. Compare a single change where possible. Do not claim a result.
     Trusted project guide: {docs}
     Rules may scope to a deck and minimum stake. rollout=survival estimates blind clearance over a sampled
     play/discard and following hand. consumables=preview evaluates legal targeted consumables on cloned hands.
@@ -230,9 +241,13 @@ def run(job, spec):
                     ).model_dump(),
                 )
             )
-            candidate = Program(**plan.model_dump(exclude={"hypothesis", "tool"}))
+            candidate = plan.program()
             if plan.tool == "train_and_compare":
-                model = train(job, spec, candidate)
+                model = train(
+                    job,
+                    spec.model_copy(update={"architecture": plan.architecture}),
+                    candidate,
+                )
             hypothesis = plan.hypothesis
         regression(job)
     if spec.kind == "final":
