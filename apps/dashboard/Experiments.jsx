@@ -1,0 +1,285 @@
+import React, { useState, useEffect } from "react";
+import { FlaskConical, GitCompare, ArrowLeft } from "lucide-react";
+import { usePage, useQuery } from "./api";
+import {
+  configFilters,
+  Filters,
+  Panel,
+  Link,
+  Facts,
+  Badge,
+  Pager,
+  title,
+  config,
+  objective,
+  model,
+  fmt,
+  pct,
+  ci,
+  date,
+} from "./shared";
+function Comparison({ result: r }) {
+  const rows = [
+    ["Win rate", (s) => pct(s.win_rate)],
+    ["95% Wilson interval", ci],
+    ["Wins", (s) => s.wins + " / " + s.n],
+    ["Mean ante", (s) => fmt(s.mean_ante)],
+    ["Best ante", (s) => fmt(s.max_ante)],
+    ["Mean score", (s) => fmt(s.mean_score)],
+    ["Peak hand", (s) => fmt(s.peak)],
+  ];
+  return (
+    <>
+      <div className="compare">
+        <div>
+          <strong>Metric</strong>
+          <strong>Baseline</strong>
+          <strong>Candidate</strong>
+        </div>
+        {rows.map(([name, format]) => (
+          <div key={name}>
+            <small>{name}</small>
+            <span>{format(r.baseline)}</span>
+            <b>{format(r.candidate)}</b>
+          </div>
+        ))}
+      </div>
+      <Facts
+        items={{
+          "Paired outcomes":
+            r.better +
+            " better · " +
+            r.worse +
+            " worse · " +
+            (r.candidate.n - r.better - r.worse) +
+            " tied",
+          "Changed traces": r.different_traces,
+          "Sign test p": r.sign_p < 0.00001 ? "< 0.00001" : fmt(r.sign_p, 5),
+          [r.metric === "won" ? "Win rate change" : "Ante change"]:
+            r.metric === "won" ? fmt(r.delta * 100) + " pp" : fmt(r.delta),
+        }}
+      />
+      {r.transfer && (
+        <p>
+          Transfer screen · {r.transfer.configurations} configurations ·{" "}
+          {r.transfer.negative_cells.length} declined
+        </p>
+      )}
+    </>
+  );
+}
+function Trace({ job, game }) {
+  const trace = useQuery(
+    "experiments/" +
+      job +
+      "/events?kind=game&limit=1&before=" +
+      (game.event + 1),
+  );
+  const event = trace.data?.items[0];
+  return (
+    <div>
+      <p>
+        {game.side} · {game.seed} · {game.won ? "Won" : "Lost"} · Ante{" "}
+        {game.ante}
+      </p>
+      <strong>Jokers</strong>
+      <p>
+        {game.build.map((k) => title(k.replace(/^j_/, ""))).join(" · ") ||
+          "None"}
+      </p>
+      <p>Cash after rounds · {game.cash?.join(" → ") || "—"}</p>
+      {trace.error ||
+        (event?.id === game.event && (
+          <ol className="scroll">
+            {event.payload.actions.map(([action, ...args], i) => (
+              <li key={i}>
+                {action} {args.map((v) => JSON.stringify(v)).join(" ")}
+              </li>
+            ))}
+          </ol>
+        ))}
+    </div>
+  );
+}
+function Detail({ job, live }) {
+  const [event, set] = useState(null);
+  const active = live.state?.experiment?.job === job;
+  const { data: d, error } = useQuery(
+    "experiments/" + job,
+    live.revision,
+    active ? 15000 : 0,
+  );
+  if (!d) return <p role="status">{error || "Loading experiment…"}</p>;
+  return (
+    <Panel
+      title={"Experiment #" + job}
+      icon={GitCompare}
+      extra={
+        <Badge tone={d.status === "failed" ? "bad" : "violet"}>
+          {title(d.decision || d.status)}
+        </Badge>
+      }
+    >
+      {error && <p role="alert">{error}</p>}
+      <p>
+        {config(d.spec)} · {objective(d.spec.objective)} · {d.cohort}
+      </p>
+      <h3>{d.hypothesis || d.direction?.question || title(d.spec.kind)}</h3>
+      {d.direction && <p>{d.direction.rationale}</p>}
+      {d.error && <p role="alert">{d.error}</p>}
+      {d.results && <Comparison result={d.results} />}
+      {d.finding && (
+        <details>
+          <summary>Qwen’s review</summary>
+          <p>{d.finding.conclusion}</p>
+          <p>{d.finding.next_hypothesis}</p>
+        </details>
+      )}
+      <details>
+        <summary>Policy, lineage and protocol</summary>
+        <Facts
+          items={{
+            Baseline: model(d.protocol.base_model),
+            Candidate: model(d.protocol.model),
+            Architecture: d.model?.architecture || d.proposal?.architecture,
+            "Parent experiment": d.parent_model ? (
+              <Link job={d.parent_model} />
+            ) : null,
+            "Source revision": d.source?.revision?.slice(0, 12),
+            Protocol: d.protocol.version,
+            "Replicated from": d.protocol.replication ? (
+              <Link job={d.protocol.replication} />
+            ) : null,
+          }}
+        />
+        {["baseline", "candidate"].map((k) => (
+          <div key={k}>
+            <strong>{title(k)}</strong>
+            <pre>{JSON.stringify(d.protocol[k], null, 2)}</pre>
+          </div>
+        ))}
+      </details>
+      <details>
+        <summary>Runtime and training · {fmt(d.seconds)} s</summary>
+        <Facts
+          items={{
+            Attempts: d.attempt,
+            "CPU seconds": fmt(d.usage?.cpu_seconds),
+            "Peak RSS": d.usage?.peak_sampled_rss
+              ? fmt(d.usage.peak_sampled_rss / 2 ** 20) + " MiB"
+              : null,
+            Examples: d.dataset?.decisions,
+            Configurations: d.dataset?.configurations,
+          }}
+        />
+        {d.model?.training && (
+          <p>{Object.values(d.model.training).map(title).join(" · ")}</p>
+        )}
+        {d.training.map((c) => (
+          <p key={c.epoch}>
+            Epoch {c.epoch} · {c.device} · Policy {fmt(c.policy, 4)} · Value{" "}
+            {fmt(c.value, 4)} · {c.sha256.slice(0, 12)}
+          </p>
+        ))}
+      </details>
+      {d.games?.length > 0 && (
+        <details>
+          <summary>Games and action traces · {d.games.length}</summary>
+          <select
+            aria-label="Recorded game"
+            value={event || ""}
+            onChange={(e) => set(Number(e.target.value))}
+          >
+            <option value="">Select a game</option>
+            {d.games.map((g) => (
+              <option value={g.event} key={g.event}>
+                {g.seed} · {g.side} · Ante {g.ante}
+              </option>
+            ))}
+          </select>
+          {event && (
+            <Trace job={job} game={d.games.find((g) => g.event === event)} />
+          )}
+        </details>
+      )}
+    </Panel>
+  );
+}
+export default function Experiments({ live, id, filter }) {
+  const [filters, set] = useState(
+    filter === "failed" ? { status: "failed" } : {},
+  );
+  const [desktop, resize] = useState(innerWidth > 940);
+  useEffect(() => {
+    const update = () => resize(innerWidth > 940);
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+  const page = usePage(
+    "experiments",
+    { ...filters, compact: true, limit: 16 },
+    live.revision,
+  );
+  const selected = id || (desktop ? page.items[0]?.id : null);
+  return (
+    <div className={"explorer " + (id ? "opened" : "")}>
+      <div className="list">
+        <Filters
+          values={filters}
+          set={(v) => {
+            set(v);
+            if (id) location.hash = "experiments";
+          }}
+          options={{
+            query: ["Search experiments"],
+            ...configFilters,
+            status: [
+              "All statuses",
+              ["done", "running", "failed", "queued", "cancelled", "blocked"],
+            ],
+            objective: [
+              "All objectives",
+              [
+                ["gold", "Standard"],
+                ["endless", "Endless"],
+              ],
+            ],
+            kind: ["All methods", ["cycle", "benchmark", "train", "final"]],
+          }}
+        />
+        {page.items.map((d) => (
+          <a
+            key={d.id}
+            className={"entry " + (selected === d.id ? "selected" : "")}
+            href={"#experiments/" + d.id}
+          >
+            <div className="row">
+              <strong>
+                #{d.id} · {config(d.spec)}
+              </strong>
+              <Badge>{d.status}</Badge>
+            </div>
+            <p>{d.hypothesis || title(d.spec.kind)}</p>
+            <small>
+              {date(d.created)} · {objective(d.spec.objective)} · {d.cohort}
+            </small>
+          </a>
+        ))}
+        <Pager page={page} />
+      </div>
+      <div className="detail">
+        <a className="mobile link" href="#experiments">
+          <ArrowLeft />
+          All experiments
+        </a>
+        {selected ? (
+          <Detail key={selected} job={selected} live={live} />
+        ) : (
+          <Panel title="Experiment detail" icon={FlaskConical}>
+            Select a recorded experiment.
+          </Panel>
+        )}
+      </div>
+    </div>
+  );
+}
