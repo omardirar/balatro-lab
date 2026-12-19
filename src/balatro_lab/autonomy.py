@@ -81,6 +81,10 @@ def control(action):
         }[action]
         if old["mode"] == mode:
             return old
+        if action == "start" and old["mode"] == "paused":
+            raise ValueError("Resume the paused session")
+        if action == "pause" and old["mode"] != "running":
+            raise ValueError("Research is stopped")
         if action == "resume" and old["mode"] != "paused":
             raise ValueError("Research is not paused")
         conn.execute(

@@ -41,6 +41,7 @@ class Annotation(BaseModel):
     category: Category
     label: Literal["Hypothesis", "Inference", "Rejected claim"]
     job: int | None = Field(None, ge=1, le=10**15)
+    contradicts: int | None = Field(None, ge=1, le=10**15)
     corrects: int | None = Field(None, ge=1, le=10**15)
 
 
@@ -110,6 +111,7 @@ def entries(
     *,
     limit=15,
     before=None,
+    thread=None,
     job=None,
     category=None,
     label=None,
@@ -130,6 +132,16 @@ def entries(
         if value is not None:
             conditions.append(clause)
             args.append(value)
+    if thread is not None:
+        conditions.append("""id in (
+            with recursive ancestors(id,parent) as (
+              select id,json_extract(payload,'$.corrects') from entries where id=? and type='memory'
+              union select e.id,json_extract(e.payload,'$.corrects') from entries e join ancestors a on e.id=a.parent
+            ), tree(id) as (
+              select id from ancestors union select e.id from entries e join tree t
+              on json_extract(e.payload,'$.corrects')=t.id where e.type='memory'
+            ) select id from tree)""")
+        args.append(thread)
     if q:
         conditions.append("instr(lower(payload),lower(?))>0")
         args.append(q)
@@ -160,6 +172,15 @@ def annotation(data):
                 "Correction must point to an existing entry and its source"
             )
         job = prior["job"] or job
+    with store.read() as conn:
+        for ref in (job, data.contradicts):
+            if (
+                ref is not None
+                and not conn.execute(
+                    "select 1 from jobs j where id=? and " + records.DEVELOPMENT, (ref,)
+                ).fetchone()
+            ):
+                raise ValueError("Only development work may be referenced in memory")
     source = records.detail(job) if job else None
     if job and (not source or source["cohort"] not in ("adaptive", "development")):
         raise ValueError("Only development work may be referenced in memory")
@@ -200,12 +221,14 @@ def research_context(deck=None, stake=None, limit=8):
                 "title",
                 "confidence",
                 "corrects",
+                "contradicts",
                 "references",
             )
         }
         | {"description": row["description"][:350]}
         for row in rows
-        if row["job"] is None or row["job"] in allowed
+        if (row["job"] is None or row["job"] in allowed)
+        and (row.get("contradicts") is None or row["contradicts"] in allowed)
     ][:limit]
 
 

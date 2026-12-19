@@ -14,7 +14,7 @@ from .evaluate import evaluate, qualification
 from .incumbent import selected
 from .ollama import ask
 from .search import Program, Rule
-from .store import ROOT, Spec, db, events, log
+from .store import ROOT, Spec, TrainingOptions, db, events, log
 from .train import train
 
 
@@ -42,6 +42,8 @@ class Proposal(ScientificText):
     samples: int = Field(ge=0, le=4)
     beam: int = Field(ge=1, le=4)
     reserve: int = Field(ge=0, le=12)
+    training: TrainingOptions = Field(default_factory=TrainingOptions)
+    search: Literal["score", "diverse"] = "score"
     architecture: Literal["shared", "adapters"] = "shared"
     shop: Literal["legacy", "build"] = "legacy"
     rollout: Literal["score", "survival"] = "score"
@@ -50,7 +52,9 @@ class Proposal(ScientificText):
 
     def program(self):
         return Program(
-            **self.model_dump(exclude={"hypothesis", "tool", "architecture"})
+            **self.model_dump(
+                exclude={"hypothesis", "tool", "architecture", "training"}
+            )
         )
 
 
@@ -102,11 +106,13 @@ def once(job, kind, fn):
 
 
 def novel_plan(plan, memory, baseline):
-    candidate = Program(
-        **plan.model_dump(exclude={"hypothesis", "tool", "architecture"})
-    )
-    if plan.architecture != "shared" and plan.tool != "train_and_compare":
+    candidate = plan.program()
+    if plan.tool == "compare" and (
+        plan.architecture != "shared" or plan.training != TrainingOptions()
+    ):
         raise ValueError("An architectural candidate needs a training experiment")
+    if candidate.search == "diverse" and (candidate.samples == 0 or candidate.beam < 2):
+        raise ValueError("Diverse search needs samples and at least two branches")
     if plan.tool == "compare" and (
         candidate == baseline
         or any(candidate == Program.model_validate(row["program"]) for row in memory)
@@ -211,6 +217,8 @@ def run(job, spec):
     Gold maximizes win probability through ante 8. Endless maximizes terminal ante. Compare paired development games only.
     You can compare or train_and_compare a neural reranker. For training choose shared or adapters, which adds a small deck-specific residual over shared embeddings. samples=0 is greedy, higher values average hypothetical draws. beam limits top play branches. reserve is dollars protected after first Joker. Write rules as conditional additive utilities. Positive weights encourage purchases or discards. Scaling means scaling jokers. Negative rental discourages rental purchases. Each rule may include a formula string multiplying weight. Write arithmetic using only ante, cash, hands, discards, jokers (count), constants up to 20 and + - * parentheses, division by a numeric constant in 0.05 to 20, or binary min/max. Example "1 - 0.1 * ante". The utility adjustment is clamped to [-5,5]. Gold is a difficulty level, not a Joker. Discard weights only matter with samples above zero. Compare a single change where possible. Do not claim a result.
     Trusted project guide: {docs}
+    search=diverse spends beam slots on different numbers of played cards. It needs samples and beam >= 2.
+    In training compare full inputs with mechanics (mask suit, rank and hand-level features), imitation with pairwise ranking, and terminal value with progress (blend 25% ante progression into standard win labels or score into Endless survival).
     Rules may scope to a deck and minimum stake. rollout=survival estimates blind clearance over a sampled
     play/discard and following hand. consumables=preview evaluates legal targeted consumables on cloned hands.
     shop=build values early scoring, combinations, deck fit, rental liabilities, selective affordable rerolls, and legal slot replacements.
@@ -245,7 +253,12 @@ def run(job, spec):
             if plan.tool == "train_and_compare":
                 model = train(
                     job,
-                    spec.model_copy(update={"architecture": plan.architecture}),
+                    spec.model_copy(
+                        update={
+                            "architecture": plan.architecture,
+                            "training": plan.training,
+                        }
+                    ),
                     candidate,
                 )
             hypothesis = plan.hypothesis

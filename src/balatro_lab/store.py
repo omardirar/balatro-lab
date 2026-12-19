@@ -34,6 +34,13 @@ Deck = Literal[
 ]
 
 
+class TrainingOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    representation: Literal["full", "mechanics"] = "full"
+    loss: Literal["imitation", "ranking"] = "imitation"
+    target: Literal["terminal", "progress"] = "terminal"
+
+
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     kind: Literal["cycle", "benchmark", "train", "final"] = "cycle"
@@ -43,6 +50,7 @@ class Spec(BaseModel):
     games: int = Field(6, ge=2, le=128)
     workers: int = Field(2, ge=1, le=6)
     universal: bool = False
+    training: TrainingOptions = Field(default_factory=TrainingOptions)
     architecture: Literal["shared", "adapters"] = "shared"
     epochs: int = Field(5, ge=1, le=100)
     lr: float = Field(0.003, ge=0.00001, le=0.05)
@@ -122,6 +130,9 @@ def init():
                 "insert into research_session values(1,'stopped','stopped',0,null,null,0,0,null)"
             )
             c.execute("pragma user_version=2")
+        c.execute("create index if not exists event_feed on events(kind,id)")
+        c.execute("create index if not exists event_job_cursor on events(job,id)")
+        c.execute("create index if not exists job_status on jobs(status,id)")
 
 
 def record(c, job, kind, data):

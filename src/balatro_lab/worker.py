@@ -44,6 +44,21 @@ def refill():
                     c.execute("update control set schedule=null")
 
 
+def reap_sandboxes():
+    """Private PID 1 adopts Bubblewrap grandchildren after their launcher exits.
+    Wait only for exited direct children, while no managed subprocess is outstanding.
+    """
+    if os.getpid() != 1:
+        return
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if not pid:
+            return
+
+
 def run_one(job, spec, monitor=None):
     path = HOME / f"worker-{job}.log"
     started = time.monotonic()
@@ -91,6 +106,13 @@ def run_one(job, spec, monitor=None):
                     },
                 )
             while child.poll() is None:
+                if os.getpid() == 1:
+                    for orphan in psutil.Process().children():
+                        if orphan.pid != child.pid:
+                            try:
+                                os.waitpid(orphan.pid, os.WNOHANG)
+                            except ChildProcessError:
+                                pass
                 if monitor:
                     monitor.update()
                 with db() as c:
@@ -122,6 +144,12 @@ def run_one(job, spec, monitor=None):
                 time.sleep(0.5)
         finally:
             try:
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGTERM)
+                    try:
+                        child.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
@@ -151,6 +179,17 @@ def run_one(job, spec, monitor=None):
                 tail = source.read(3000).decode(errors="replace")
             fail(c, row, error or tail or f"Exit {child.returncode}")
             if row["attempt"] > spec.retries and spec.kind == "cycle":
+                from .records import public_error
+
+                c.execute(
+                    """update research_session set phase='recovering',error=?,
+                    retry_at=?,failures=failures+1 where job=? and mode='running'""",
+                    (
+                        public_error(error or tail or "Experiment failed"),
+                        time.time() + 30,
+                        job,
+                    ),
+                )
                 c.execute("update control set schedule=null")
         else:
             c.execute("update jobs set status='done' where id=?", (job,))
@@ -187,6 +226,7 @@ def main(once=False):
             notebook.initialize()
         monitor = None if once else Monitor()
         while True:
+            reap_sandboxes()
             if monitor:
                 monitor.update()
             if time.monotonic() >= next_notes and not once:

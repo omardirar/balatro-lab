@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import time
 
+import psutil
+
 from . import store
 
 
@@ -63,6 +65,10 @@ class Monitor:
 
         self.info = {}
         self.last = 0.0
+        self.process = psutil.Process()
+        self.children = {}
+        self.process.cpu_percent()
+        psutil.cpu_percent()
         probe(False)
         self.info["compute_checked"] = time.time()
         try:
@@ -81,7 +87,31 @@ class Monitor:
                 for name in ("research", "catalog", "notebook")
             }
             self.info["integrity_checked"] = time.time()
-        self.info.update(gpu_status(), sampled_at=time.time())
+        disk = psutil.disk_usage(store.HOME)
+        memory = psutil.virtual_memory()
+        children = {}
+        rss = self.process.memory_info().rss
+        cpu = self.process.cpu_percent()
+        for proc in self.process.children(recursive=True):
+            try:
+                proc = self.children.get(proc, proc)
+                rss += proc.memory_info().rss
+                cpu += proc.cpu_percent()
+                children[proc] = proc
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        self.children = children
+        self.info.update(
+            gpu_status(),
+            sampled_at=time.time(),
+            cpu=psutil.cpu_percent(),
+            ram=memory.percent,
+            ram_total=memory.total,
+            disk_free=disk.free,
+            disk_total=disk.total,
+            process_cpu=cpu,
+            process_rss=rss,
+        )
         with tempfile.NamedTemporaryFile(dir=store.HOME, mode="w", delete=False) as f:
             json.dump(self.info, f)
         os.replace(f.name, store.HOME / "worker-health.json")

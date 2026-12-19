@@ -10,6 +10,8 @@ DECKS = get_args(store.Spec.model_fields["deck"].annotation)
 STAKES = ("White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold")
 COHORTS = ("development", "adaptive", "heldout", "qualification")
 SUMMARY_KINDS = (
+    "withdrawn",
+    "incumbent",
     "proposal",
     "direction",
     "protocol",
@@ -110,6 +112,12 @@ def summarize(c, job, detail=False):
                 if result["regression"]
                 else "inconclusive"
             )
+            if "withdrawn" in data:
+                decision = "withdrawn"
+            elif result.get("transfer", {}).get("passed") is False:
+                decision = "transfer rejected"
+            elif protocol.get("replication"):
+                decision = "replication only"
         elif group == "qualification":
             decision = "evaluated"
         else:
@@ -137,6 +145,8 @@ def summarize(c, job, detail=False):
         "error": public_error(data["failed"]["error"]) if data.get("failed") else None,
     }
     if detail:
+        info["direction"] = data.get("direction")
+        info["parent_model"] = data.get("incumbent", {}).get("job")
         info["dataset"] = data.get("dataset")
         info["finding"] = data.get("finding") if group == "adaptive" else None
         info["source"] = data.get("provenance")
@@ -168,6 +178,28 @@ def summarize(c, job, detail=False):
     return info
 
 
+def compact_summary(c, job):
+    spec = json.loads(job["spec"])
+    row = c.execute(
+        """select json_extract(payload,'$.hypothesis') from events
+        where job=? and kind='proposal' order by id desc limit 1""",
+        (job["id"],),
+    ).fetchone()
+    protocol = c.execute(
+        """select json_extract(payload,'$.split') from events
+        where job=? and kind='protocol' order by id desc limit 1""",
+        (job["id"],),
+    ).fetchone()
+    return {
+        "id": job["id"],
+        "created": job["created"],
+        "status": job["status"],
+        "spec": spec,
+        "hypothesis": row[0] if row else None,
+        "cohort": cohort(spec, {"split": protocol[0] if protocol else None}),
+    }
+
+
 def page(
     *,
     before=None,
@@ -179,6 +211,7 @@ def page(
     status=None,
     kind=None,
     active=False,
+    compact=False,
 ):
     where = ["(? is null or j.id<?)"]
     args = [before, before]
@@ -208,7 +241,9 @@ def page(
             (*args, limit + 1),
         ).fetchall()
         return {
-            "items": [summarize(c, r) for r in rows[:limit]],
+            "items": [
+                (compact_summary if compact else summarize)(c, r) for r in rows[:limit]
+            ],
             "before": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
@@ -322,6 +357,14 @@ def completed(c, objective=None, since=None, development_only=False):
 
 
 def matrix(group, objective):
+    from .incumbent import selected
+
+    incumbent = selected(objective)
+    screened = {}
+    if incumbent and group == "adaptive":
+        for event in store.events(incumbent["job"], "transfer", 120):
+            item = event["payload"]
+            screened[item["deck"], item["stake"]] = item["results"]["candidate"]
     cells = {}
     trends = {}
     with store.read() as c:
@@ -339,6 +382,7 @@ def matrix(group, objective):
                     )
     return {
         "cohort": group,
+        "incumbent": incumbent,
         "objective": objective,
         "decks": DECKS,
         "stakes": STAKES,
@@ -347,6 +391,7 @@ def matrix(group, objective):
                 "deck": deck,
                 "stake": i,
                 "sample": cells.get((deck, i)),
+                "screen": screened.get((deck, i)),
                 "trend": trends.get((deck, i), []),
             }
             for deck in DECKS

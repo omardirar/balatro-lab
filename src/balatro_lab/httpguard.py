@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from .protocol import strict_loads
 
 READ = re.compile(
-    r"/api/lab/(overview|activity|notes|memory|experiments(?:/[1-9][0-9]{0,17}(?:/(events|samples))?)?|models|matrix|digests|conversation|health)"
+    r"/api/lab/(snapshot|stream|overview|activity|notes|memory|experiments(?:/[1-9][0-9]{0,17}(?:/(events|samples))?)?|models|matrix|digests|conversation|health)"
 )
 WRITE = re.compile(
     r"/api/lab/(control/(jobs|autonomy|research|benchmark|jobs/[1-9][0-9]{0,17}/(stop|priority))|memory|conversation|digests(?:/settings)?)"

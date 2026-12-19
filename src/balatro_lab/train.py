@@ -16,7 +16,7 @@ from .evaluate import batch, seeds
 from .store import HOME, events, log, read, record_once
 
 
-def network(width=10, architecture="shared"):
+def network(width=10, architecture="shared", representation="full"):
     from torch import nn
 
     if width == 10:
@@ -45,6 +45,9 @@ def network(width=10, architecture="shared"):
         def forward(self, rows):
             import torch
 
+            if representation == "mechanics":
+                rows = rows.clone()
+                rows[..., 31:] = 0
             deck = self.deck(rows[..., 10].long())
             stake = self.stake(rows[..., 11].long())
             combined = torch.cat((rows[..., :10], deck, stake, rows[..., 12:]), dim=-1)
@@ -168,6 +171,13 @@ def dataset(job, spec, teacher):
             if spec.objective == "gold"
             else min(1, game["ante"] / 16)
         )
+        if spec.training.target == "progress":
+            auxiliary = (
+                min(1, max(0, game["ante"] - 1) / 8)
+                if spec.objective == "gold"
+                else min(1, math.log1p(game["total"]) / 30)
+            )
+            target = 0.75 * target + 0.25 * auxiliary
         if spec.universal and len(choices) > 12:
             choices = [choices[j * (len(choices) - 1) // 11] for j in range(12)]
         rows.extend((xs, label, target) for xs, label in choices)
@@ -257,6 +267,7 @@ def train(job, spec, teacher):
             "model",
             objective=spec.objective,
             architecture=spec.architecture,
+            training=spec.training.model_dump(),
             teacher=teacher.model_dump(),
             **events(job, "checkpoint", 1)[0]["payload"],
         )
@@ -291,7 +302,7 @@ def fit(spec, rows, start, saved):
         torch.cuda.set_per_process_memory_fraction(0.20)
     validate_rows(rows)
     features = len(rows[0][0][0])
-    net = network(features, spec.architecture).to(device)
+    net = network(features, spec.architecture, spec.training.representation).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=spec.lr)
     if saved:
         checkpoint = load_checkpoint(saved, device)
@@ -312,7 +323,16 @@ def fit(spec, rows, start, saved):
         output = net(x)
         logits = output[:, :, 0].masked_fill(~valid, -1e9)
         values = output[:, :, 1][torch.arange(len(rows), device=device), y]
-        policy = F.cross_entropy(logits, y)
+        if spec.training.loss == "ranking":
+            chosen = logits.gather(1, y[:, None])
+            competitors = valid & (
+                torch.arange(width, device=device)[None, :] != y[:, None]
+            )
+            policy = F.softplus(logits - chosen).masked_fill(
+                ~competitors, 0
+            ).sum() / competitors.sum().clamp_min(1)
+        else:
+            policy = F.cross_entropy(logits, y)
         value = F.binary_cross_entropy_with_logits(values, z)
         opt.zero_grad()
         (policy + value).backward()
@@ -325,6 +345,7 @@ def fit(spec, rows, start, saved):
                 "epoch": epoch,
                 "features": features,
                 "architecture": spec.architecture,
+                "training": spec.training.model_dump(),
             },
             tmp,
         )
@@ -348,7 +369,11 @@ def predictor(job):
     torch.set_num_threads(1)
     checkpoint = load_checkpoint(INPUT_MODELS[job], "cpu")
     width = checkpoint.get("features", 10)
-    net = network(width, checkpoint.get("architecture", "shared"))
+    net = network(
+        width,
+        checkpoint.get("architecture", "shared"),
+        checkpoint.get("training", {}).get("representation", "full"),
+    )
     net.load_state_dict(checkpoint["weights"])
     net.eval()
 

@@ -6,11 +6,11 @@ from functools import lru_cache
 from typing import Literal
 
 import httpx
-import psutil
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from balatro_lab import conversation, health, notebook, ollama, records, store
+from balatro_lab import conversation, health, live, notebook, ollama, records, store
 
 router = APIRouter()
 
@@ -66,7 +66,7 @@ class Evaluation(StrictBody):
 def status():
     with store.read() as c:
         heartbeat = c.execute("select heartbeat from control where id=1").fetchone()[0]
-    disk = psutil.disk_usage(store.HOME)
+    sample = health.latest()
     return {
         "service": "balatro-lab",
         "api": 1,
@@ -74,11 +74,21 @@ def status():
         "worker": time.time() - heartbeat < 12,
         "heartbeat": heartbeat or None,
         "ollama": inference_status(int(time.monotonic() / 12)),
-        "cpu": psutil.cpu_percent(interval=0.07),
-        "ram": psutil.virtual_memory().percent,
-        "disk_free": disk.free,
-        "disk_total": disk.total,
-        **health.latest(),
+        "stale": not sample,
+        **dict.fromkeys(
+            (
+                "cpu",
+                "ram",
+                "disk_free",
+                "disk_total",
+                "gpu",
+                "used",
+                "total",
+                "process_cpu",
+                "process_rss",
+            )
+        ),
+        **sample,
     }
 
 
@@ -99,6 +109,24 @@ def inference_status(interval):
     except (ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError):
         pass
     return info
+
+
+@router.get("/snapshot")
+def snapshot():
+    return live.frame()
+
+
+@router.get("/stream")
+async def feed(
+    after: int | None = Query(None, ge=0, le=2**63 - 1),
+    last_event_id: int | None = Header(None, ge=0, le=2**63 - 1),
+):
+    cursor = last_event_id if last_event_id is not None else after
+    return StreamingResponse(
+        live.stream(cursor),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/overview")
@@ -130,6 +158,7 @@ def notes(
 
 @router.get("/memory")
 def memory(
+    thread: int | None = Query(None, ge=1, le=10**15),
     before: int | None = Query(None, ge=1),
     limit: int = Query(30, ge=1, le=100),
     category: notebook.Category | None = None,
@@ -143,6 +172,7 @@ def memory(
         before=before,
         limit=limit,
         category=category,
+        thread=thread,
         label=label,
         q=q,
         deck=deck,
@@ -170,6 +200,7 @@ def experiments(
     | None = None,
     kind: Literal["cycle", "benchmark", "train", "final"] | None = None,
     active: bool = False,
+    compact: bool = False,
 ):
     return records.page(
         before=before,
@@ -181,6 +212,7 @@ def experiments(
         status=status,
         kind=kind,
         active=active,
+        compact=compact,
     )
 
 

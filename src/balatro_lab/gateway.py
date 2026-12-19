@@ -15,7 +15,12 @@ from uuid import UUID
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .httpguard import ASSETS, error, protected, validate
@@ -162,6 +167,9 @@ def application(cfg, address, transport, verify_address=True):
             query=request.scope["query_string"]
         )
         headers = {"accept-encoding": "identity"}
+        streaming = path == "/api/lab/stream" and request.method == "GET"
+        if streaming and "last-event-id" in request.headers:
+            headers["last-event-id"] = request.headers["last-event-id"]
         body = None
         if request.method == "POST":
             body = await request.body()
@@ -174,12 +182,37 @@ def application(cfg, address, transport, verify_address=True):
                 url,
                 content=body,
                 headers=headers,
-                timeout=190 if path == "/api/lab/conversation" else 12,
+                timeout=35
+                if streaming
+                else 190
+                if path == "/api/lab/conversation"
+                else 12,
             )
             outbound.headers.pop("cookie", None)
-            result = await app.state.client.send(outbound, follow_redirects=False)
+            result = await app.state.client.send(
+                outbound, follow_redirects=False, stream=streaming
+            )
         except httpx.HTTPError:
             return error(503, "Dashboard API unavailable")
+        if streaming:
+            if result.status_code == 200 and result.headers.get(
+                "content-type", ""
+            ).startswith("text/event-stream"):
+
+                async def chunks():
+                    try:
+                        async for chunk in result.aiter_bytes():
+                            yield chunk
+                    finally:
+                        await result.aclose()
+
+                return StreamingResponse(
+                    chunks(),
+                    media_type="text/event-stream",
+                    headers={"X-Accel-Buffering": "no"},
+                )
+            await result.aread()
+            await result.aclose()
         if (
             not result.headers.get("content-type", "").startswith("application/json")
             or result.is_redirect

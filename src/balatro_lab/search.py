@@ -55,6 +55,7 @@ class Program(BaseModel):
     samples: int = Field(default=2, ge=0, le=6)
     reserve: int = Field(default=3, ge=0, le=20)
     shop: Literal["legacy", "build"] = "legacy"
+    search: Literal["score", "diverse"] = "score"
     rollout: Literal["score", "survival"] = "score"
     consumables: Literal["first", "preview"] = "first"
     rules: list[Rule] = Field(default_factory=list, max_length=8)
@@ -161,6 +162,19 @@ def tactical(view, g, actions, program, allow_swap, net, examples, context):
     # next hand, charging discards for the opportunity cost of keeping a hand.
     if program.samples and best < target:
         pool = choices[: program.beam]
+        if program.search == "diverse":
+            # Preserve the strongest play and use remaining branches for distinct draws.
+            selected = {}
+            for score, cards in ranked:
+                selected.setdefault(len(cards), (float(score), PlayHand(cards)))
+                if len(selected) == program.beam:
+                    break
+            pool = list(selected.values())
+            pool.extend(
+                item
+                for item in choices
+                if item not in pool and len(pool) < program.beam
+            )
         if any(isinstance(a, Discard) for a in actions):
             pool.extend((0, d) for d in dict.fromkeys(discards(g)))
         worlds = [
