@@ -22,6 +22,7 @@ from jackdaw.engine.actions import (
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .context import Context
 from .formula import parse, scale
 
 
@@ -94,7 +95,7 @@ def discards(g):
             yield action
 
 
-def tactical(view, g, actions, program, allow_swap, net, examples):
+def tactical(view, g, actions, program, allow_swap, net, examples, context):
     ranked = sorted(plays(g), reverse=True)
     best, p = ranked[0]
     target = max(1, g.blind.chips - g.chips)
@@ -139,6 +140,7 @@ def tactical(view, g, actions, program, allow_swap, net, examples):
                 total += value
             choices.append((total / len(worlds), a))
     if examples is not None or net is not None:
+        features = context.features(view)
         rows = [
             [
                 g.ante / 8,
@@ -151,6 +153,7 @@ def tactical(view, g, actions, program, allow_swap, net, examples):
                 len(a.card_indices) / 5,
                 log1p(max(0, s)) / 10,
                 min(2, s / target),
+                *features,
             ]
             for s, a in choices
         ]
@@ -202,7 +205,7 @@ PLANETS = {
 }
 
 
-def purchase(g, a, program, objective):
+def purchase(g, a, program, context, view):
     if isinstance(a, NextRound):
         return 0
     if isinstance(a, SkipPack):
@@ -219,14 +222,16 @@ def purchase(g, a, program, objective):
         return -100
     price = 0 if isinstance(a, PickPackCard) else c.cost
     # Discount missed interest and rental payments over two antes.
-    horizon = 6 if objective == "endless" else min(6, max(1, 3 * (9 - g.ante)))
-    green = g.player_view(0)["run"]["back"] == "b_green"
+    horizon = 6 if context.objective == "endless" else min(6, max(1, 3 * (9 - g.ante)))
+    economy = view["game"]
 
     def projection(cash, rental):
         projected = 0
         for turn in range(horizon):
-            interest = 0 if green else min(5, max(0, cash // 5))
-            income = interest - 3 * int(rental)
+            interest = economy["interest_amount"] * min(
+                economy["interest_cap"] // 5, max(0, cash // 5)
+            )
+            income = interest - economy["rental_rate"] * int(rental)
             projected += income * (0.8**turn)
             cash += income + 4
         return projected
@@ -240,17 +245,17 @@ def purchase(g, a, program, objective):
     if key.startswith("j_"):
         value = 5 + weight(program, g, "joker") + 5 * (key in PREMIUM)
         if key in SCALING:
-            value += (4 if objective == "endless" else max(0, 4 - g.ante)) + weight(
-                program, g, "scaling"
-            )
+            value += (
+                4 if context.objective == "endless" else max(0, 4 - g.ante)
+            ) + weight(program, g, "scaling")
         if c.rental:
             value += weight(program, g, "rental")
         if c.perishable:
             value -= 1
     elif key.startswith("p_"):
-        value = (5 if "buffoon" in key and len(g.jokers) < 5 else 2) + weight(
-            program, g, "pack"
-        )
+        value = (
+            5 if "buffoon" in key and len(g.jokers) < economy["joker_slots"] else 2
+        ) + weight(program, g, "pack")
     elif key.startswith("v_"):
         value = 4 + weight(program, g, "voucher")
     elif key in PLANETS:
@@ -261,6 +266,7 @@ def purchase(g, a, program, objective):
 
 
 def decide(view, program, objective="gold", allow_swap=True, net=None, examples=None):
+    context = Context.from_view(view, objective)
     g = Game.from_player_view(view, seed="THOUGHT")
     actions = g.legal_actions(Legality.BALATROBOT)
     for a in actions:
@@ -271,5 +277,5 @@ def decide(view, program, objective="gold", allow_swap=True, net=None, examples=
         ):
             return a
     if g.phase == "selecting_hand":
-        return tactical(view, g, actions, program, allow_swap, net, examples)
-    return max(actions, key=lambda a: purchase(g, a, program, objective))
+        return tactical(view, g, actions, program, allow_swap, net, examples, context)
+    return max(actions, key=lambda a: purchase(g, a, program, context, view))

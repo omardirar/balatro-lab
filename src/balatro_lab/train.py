@@ -11,20 +11,47 @@ from pathlib import Path
 from .artifacts import MAX_DATA, MAX_MODEL, publish, read_verified, sha
 from .containment import GPU_NODES, invoke
 from .evaluate import batch, seeds
+from .context import DECKS, FEATURES
 from .store import HOME, events, log
 
 
-def network():
+def network(width=10):
     from torch import nn
 
-    return nn.Sequential(
-        nn.Linear(10, 48), nn.SiLU(), nn.Linear(48, 32), nn.SiLU(), nn.Linear(32, 2)
-    )
+    if width == 10:
+        return nn.Sequential(
+            nn.Linear(10, 48), nn.SiLU(), nn.Linear(48, 32), nn.SiLU(), nn.Linear(32, 2)
+        )
+
+    class ContextualNetwork(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.deck = nn.Embedding(len(DECKS), 8)
+            self.stake = nn.Embedding(8, 4)
+            self.layers = nn.Sequential(
+                nn.Linear(width + 10, 64),
+                nn.SiLU(),
+                nn.Linear(64, 32),
+                nn.SiLU(),
+                nn.Linear(32, 2),
+            )
+
+        def forward(self, rows):
+            import torch
+
+            deck = self.deck(rows[..., 10].long())
+            stake = self.stake(rows[..., 11].long())
+            return self.layers(
+                torch.cat((rows[..., :10], deck, stake, rows[..., 12:]), dim=-1)
+            )
+
+    return ContextualNetwork()
 
 
 def validate_rows(rows):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 230400:
         raise ValueError("Invalid training rows")
+    width = None
     for xs, label, target in rows:
         if (
             not isinstance(xs, list)
@@ -36,15 +63,22 @@ def validate_rows(rows):
         if type(target) not in (int, float) or not 0 <= target <= 1:
             raise ValueError("Invalid value label")
         for x in xs:
+            if width is None and isinstance(x, list):
+                width = len(x)
             if (
                 not isinstance(x, list)
-                or len(x) != 10
+                or len(x) != width
+                or width not in (10, FEATURES)
                 or any(
                     type(v) not in (float, int) or not math.isfinite(v) or abs(v) > 1e12
                     for v in x
                 )
             ):
                 raise ValueError("Invalid training features")
+            if width == FEATURES and (
+                x[10] not in range(len(DECKS)) or x[11] not in range(8)
+            ):
+                raise ValueError("Invalid configuration features")
     return rows
 
 
@@ -177,7 +211,9 @@ def fit(spec, rows, start, saved):
         )
     if device == "cuda":
         torch.cuda.set_per_process_memory_fraction(0.20)
-    net = network().to(device)
+    validate_rows(rows)
+    features = len(rows[0][0][0])
+    net = network(features).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=spec.lr)
     if saved:
         checkpoint = load_checkpoint(saved, device)
@@ -188,7 +224,8 @@ def fit(spec, rows, start, saved):
     lengths = torch.tensor([len(x) for x, _, _ in rows], device=device)
     width = int(lengths.max())
     x = torch.tensor(
-        [xs + [[0.0] * 10] * (width - len(xs)) for xs, _, _ in rows], device=device
+        [xs + [[0.0] * features] * (width - len(xs)) for xs, _, _ in rows],
+        device=device,
     )
     y = torch.tensor([choice for _, choice, _ in rows], device=device)
     z = torch.tensor([target for _, _, target in rows], device=device)
@@ -208,6 +245,7 @@ def fit(spec, rows, start, saved):
                 "weights": net.state_dict(),
                 "optimizer": opt.state_dict(),
                 "epoch": epoch,
+                "features": features,
             },
             tmp,
         )
@@ -229,13 +267,18 @@ def predictor(job):
     import torch
 
     torch.set_num_threads(1)
-    net = network()
-    net.load_state_dict(load_checkpoint(INPUT_MODELS[job], "cpu")["weights"])
+    checkpoint = load_checkpoint(INPUT_MODELS[job], "cpu")
+    width = checkpoint.get("features", 10)
+    net = network(width)
+    net.load_state_dict(checkpoint["weights"])
     net.eval()
 
     @torch.inference_mode()
     def score(rows):
-        output = net(torch.tensor(rows, dtype=torch.float32))
+        if any(len(row) not in (10, width, FEATURES) for row in rows):
+            raise ValueError("Unexpected prediction feature width")
+        features = [(row + [0] * width)[:width] for row in rows]
+        output = net(torch.tensor(features, dtype=torch.float32))
         return (output[:, 0].softmax(0) + output[:, 1].sigmoid()).tolist()
 
     return score

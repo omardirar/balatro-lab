@@ -17,6 +17,7 @@ from jackdaw.engine.actions import (
 
 from .arena import Arena
 from .containment import invoke
+from .context import Context
 from .search import decide
 from .store import HOME, ROOT, events, log, record_once
 
@@ -86,6 +87,7 @@ def play(args, tape=None):
     g = arena.game
     return {
         "seed": seed,
+        "context": Context(spec.deck, spec.stake, spec.objective).record(),
         "deck": spec.deck,
         "stake": spec.stake,
         "won": g.won,
@@ -194,6 +196,7 @@ def evaluate(job, spec, base, trial, model=None, base_model=None):
         job,
         "protocol",
         version=PROTOCOL,
+        context=Context(spec.deck, spec.stake, spec.objective).record(),
         split=split,
         seeds=seedset,
         baseline=base.model_dump(),
