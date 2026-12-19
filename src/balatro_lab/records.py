@@ -48,6 +48,7 @@ ACTIVITY_KINDS = (
     "direction",
     "research_control",
     "research_failure",
+    "withdrawn",
     "priority",
 )
 # The only inputs eligible for automatic scientist records. A stray held-out event
@@ -367,6 +368,7 @@ def weakest(rows, n=5):
 
 def overview():
     from .autonomy import session
+    from .incumbent import selected
 
     with store.read() as c:
         research = session(c)
@@ -395,6 +397,9 @@ def overview():
         ]
     return {
         "research": research,
+        "universal_incumbents": {
+            objective: selected(objective) for objective in ("gold", "endless")
+        },
         "schedule": json.loads(schedule) if schedule else None,
         "previous": json.loads(last[0]) if last else None,
         "active": active,

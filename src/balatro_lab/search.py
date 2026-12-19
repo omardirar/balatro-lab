@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .context import Context
 from .formula import parse, scale
+from .store import Deck
 
 
 class Rule(BaseModel):
@@ -35,6 +36,8 @@ class Rule(BaseModel):
         "joker", "planet", "pack", "voucher", "discard", "rental", "scaling"
     ]
     weight: float = Field(ge=-5, le=5)
+    deck: Deck | None = None
+    min_stake: int = Field(default=1, ge=1, le=8)
     formula: str = Field(default="1", min_length=1, max_length=80)
 
     @field_validator("formula")
@@ -49,10 +52,12 @@ class Program(BaseModel):
     beam: int = Field(default=2, ge=1, le=6)
     samples: int = Field(default=2, ge=0, le=6)
     reserve: int = Field(default=3, ge=0, le=20)
+    rollout: Literal["score", "survival"] = "score"
+    consumables: Literal["first", "preview"] = "first"
     rules: list[Rule] = Field(default_factory=list, max_length=8)
 
 
-def weight(program, g, action):
+def weight(program, g, action, context=None):
     active = {
         "always",
         "early" if g.ante <= 3 else "late",
@@ -65,7 +70,10 @@ def weight(program, g, action):
             sum(
                 r.weight * scale(r.formula, g)
                 for r in program.rules
-                if r.action == action and r.when in active
+                if r.action == action
+                and r.when in active
+                and (r.deck is None or context and r.deck == context.deck)
+                and (r.min_stake == 1 or context and context.stake >= r.min_stake)
             ),
         ),
     )
@@ -95,10 +103,42 @@ def discards(g):
             yield action
 
 
+def survival_value(trial, target, played, future):
+    if trial.phase == "round_eval":
+        return target * (2 + 0.05 * trial.hands_left)
+    if trial.phase == "game_over":
+        return 0
+    progress = min(1, (played + future) / target)
+    remaining = max(0, target - played - future)
+    projected = min(1, future * max(0, trial.hands_left - 1) / max(1, remaining))
+    return target * (progress + 0.35 * projected + 0.5 * (remaining == 0))
+
+
+def preview_consumable(game, actions, best):
+    """Score only player-visible targeted consumables against the current hand."""
+    candidates = [
+        action
+        for action in actions
+        if isinstance(action, UseConsumable) and action.target_indices
+    ]
+    scores = []
+    for action in candidates[:12]:
+        trial = game.clone()
+        trial.step(action)
+        score = max((value for value, _ in plays(trial)), default=0)
+        if score > best:
+            scores.append((score, action))
+    return max(scores, key=lambda pair: pair[0])[1] if scores else None
+
+
 def tactical(view, g, actions, program, allow_swap, net, examples, context):
     ranked = sorted(plays(g), reverse=True)
     best, p = ranked[0]
     target = max(1, g.blind.chips - g.chips)
+    if program.consumables == "preview" and best < target:
+        consumable = preview_consumable(g, actions, best)
+        if consumable is not None:
+            return consumable
     if allow_swap and len(g.jokers) > 1:
         swaps = []
         for a in actions:
@@ -133,8 +173,17 @@ def tactical(view, g, actions, program, allow_swap, net, examples, context):
                 future = 0
                 if trial.phase == "selecting_hand" and trial.round == g.round:
                     future = max(plays(trial))[0]
-                if isinstance(a, Discard):
-                    value = future * (1.05 + 0.1 * weight(program, g, "discard"))
+                if program.rollout == "survival":
+                    played = (
+                        max(0, trial.chips - g.chips) if isinstance(a, PlayHand) else 0
+                    )
+                    value = survival_value(trial, target, played, future)
+                    if isinstance(a, Discard):
+                        value *= 1 + 0.08 * weight(program, g, "discard", context)
+                elif isinstance(a, Discard):
+                    value = future * (
+                        1.05 + 0.1 * weight(program, g, "discard", context)
+                    )
                 else:
                     value = score + future * 0.55
                 total += value
@@ -243,23 +292,23 @@ def purchase(g, a, program, context, view):
         cost += 3
     key = c.key
     if key.startswith("j_"):
-        value = 5 + weight(program, g, "joker") + 5 * (key in PREMIUM)
+        value = 5 + weight(program, g, "joker", context) + 5 * (key in PREMIUM)
         if key in SCALING:
             value += (
                 4 if context.objective == "endless" else max(0, 4 - g.ante)
-            ) + weight(program, g, "scaling")
+            ) + weight(program, g, "scaling", context)
         if c.rental:
-            value += weight(program, g, "rental")
+            value += weight(program, g, "rental", context)
         if c.perishable:
             value -= 1
     elif key.startswith("p_"):
         value = (
             5 if "buffoon" in key and len(g.jokers) < economy["joker_slots"] else 2
-        ) + weight(program, g, "pack")
+        ) + weight(program, g, "pack", context)
     elif key.startswith("v_"):
-        value = 4 + weight(program, g, "voucher")
+        value = 4 + weight(program, g, "voucher", context)
     elif key in PLANETS:
-        value = 2 + weight(program, g, "planet")
+        value = 2 + weight(program, g, "planet", context)
     else:
         value = 1.5
     return value - cost
@@ -273,7 +322,11 @@ def decide(view, program, objective="gold", allow_swap=True, net=None, examples=
         if isinstance(a, (SelectBlind, CashOut)):
             return a
         if isinstance(a, UseConsumable) and (
-            g.phase == "selecting_hand" or g.consumables[a.card_index].key in PLANETS
+            (
+                g.phase == "selecting_hand"
+                and (program.consumables == "first" or not a.target_indices)
+            )
+            or g.consumables[a.card_index].key in PLANETS
         ):
             return a
     if g.phase == "selecting_hand":
