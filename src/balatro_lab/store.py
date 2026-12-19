@@ -39,6 +39,7 @@ class Spec(BaseModel):
     stake: int = Field(8, ge=1, le=8)
     games: int = Field(6, ge=2, le=128)
     workers: int = Field(2, ge=1, le=6)
+    universal: bool = False
     epochs: int = Field(5, ge=1, le=100)
     lr: float = Field(0.003, ge=0.00001, le=0.05)
     device: Literal["auto", "cpu", "cuda"] = "auto"

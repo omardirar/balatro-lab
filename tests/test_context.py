@@ -39,3 +39,22 @@ def test_context_survives_replay():
     game, _ = play(args)
     assert game["context"] == Context("green", 8, "gold").record()
     assert play(args, tape=game["actions"])[0] == game
+
+
+def test_universal_training_roster_is_balanced_and_pinned(tmp_path, monkeypatch):
+    from collections import Counter
+
+    from balatro_lab import store
+    from balatro_lab.evaluate import seeds
+    from balatro_lab.train import training_roster
+
+    monkeypatch.setattr(store, "HOME", tmp_path)
+    store.init()
+    spec = Spec(universal=True)
+    job = store.submit(spec)
+    roster = training_roster(job, spec)
+    assert list(map(list, roster)) == training_roster(job, spec)
+    counts = Counter((deck, stake) for deck, stake, _ in roster)
+    assert len(counts) == 120
+    assert Counter(counts.values()) == {2: 90, 3: 30}
+    assert set(seed for _, _, seed in roster) == set(seeds("training", 3))

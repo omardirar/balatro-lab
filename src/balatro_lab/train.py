@@ -12,7 +12,7 @@ from .artifacts import MAX_DATA, MAX_MODEL, publish, read_verified, sha
 from .containment import GPU_NODES, invoke
 from .evaluate import batch, seeds
 from .context import DECKS, FEATURES
-from .store import HOME, events, log
+from .store import HOME, events, log, read, record_once
 
 
 def network(width=10):
@@ -82,6 +82,41 @@ def validate_rows(rows):
     return rows
 
 
+def training_roster(job, spec):
+    if not spec.universal:
+        return [(spec.deck, spec.stake, seed) for seed in seeds("training", spec.games)]
+    previous = events(job, "training_roster", 1)
+    if previous:
+        return previous[0]["payload"]["games"]
+
+    from .records import completed
+
+    with read() as db:
+        latest = {}
+        for row in completed(db, spec.objective, development_only=True):
+            latest.setdefault((row["deck"], row["stake"]), row)
+
+    cells = [(deck, stake) for deck in DECKS for stake in range(1, 9)]
+
+    def priority(cell):
+        row = latest.get(cell)
+        if row is None:
+            return (0, 0.0, cell)
+        strength = (
+            row["win_rate"] if spec.objective == "gold" else row["mean_ante"] / 16
+        )
+        width = row["ci95"][1] - row["ci95"][0]
+        return (1, strength - width, cell)
+
+    seedset = seeds("training", 3)
+    games = [(deck, stake, seed) for deck, stake in cells for seed in seedset[:2]]
+    games.extend(
+        (deck, stake, seedset[2]) for deck, stake in sorted(cells, key=priority)[:30]
+    )
+    record_once(job, "training_roster", games=games)
+    return games
+
+
 def dataset(job, spec, teacher):
     path = HOME / f"train-{job}.json"
     previous = events(job, "dataset", 1)
@@ -91,10 +126,20 @@ def dataset(job, spec, teacher):
         )
     # Reproduce interrupted data generation, but never re-append completed games.
     recorded = {
-        e["payload"]["game"]["seed"]: e["payload"]["game"]
-        for e in events(job, "selfplay", 128)
+        (game["deck"], game["stake"], game["seed"]): game
+        for e in events(job, "selfplay", 512)
+        for game in (e["payload"]["game"],)
     }
-    items = [(spec, s, teacher, None, True) for s in seeds("training", spec.games)]
+    items = [
+        (
+            spec.model_copy(update={"deck": deck, "stake": stake}),
+            seed,
+            teacher,
+            None,
+            True,
+        )
+        for deck, stake, seed in training_roster(job, spec)
+    ]
     rows = []
     for i, (game, choices) in enumerate(batch(spec, items)):
         target = (
@@ -102,10 +147,13 @@ def dataset(job, spec, teacher):
             if spec.objective == "gold"
             else min(1, game["ante"] / 16)
         )
+        if spec.universal and len(choices) > 12:
+            choices = [choices[j * (len(choices) - 1) // 11] for j in range(12)]
         rows.extend((xs, label, target) for xs, label in choices)
-        if game["seed"] not in recorded:
-            log(job, "selfplay", game=game, progress=(i + 1) / spec.games)
-        elif json.loads(json.dumps(game)) != recorded[game["seed"]]:
+        key = (game["deck"], game["stake"], game["seed"])
+        if key not in recorded:
+            log(job, "selfplay", game=game, progress=(i + 1) / len(items))
+        elif json.loads(json.dumps(game)) != recorded[key]:
             raise ValueError("Interrupted self-play changed during recovery")
     validate_rows(rows)
     content = json.dumps(rows, allow_nan=False, separators=(",", ":")).encode()
@@ -117,7 +165,15 @@ def dataset(job, spec, teacher):
         )
     else:
         publish(path, content)
-    log(job, "dataset", name=path.name, sha256=sha(content), decisions=len(rows))
+    log(
+        job,
+        "dataset",
+        name=path.name,
+        sha256=sha(content),
+        decisions=len(rows),
+        games=len(items),
+        configurations=len({(sp.deck, sp.stake) for sp, *_ in items}),
+    )
     return rows
 
 
