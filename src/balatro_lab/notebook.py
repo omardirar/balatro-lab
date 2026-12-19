@@ -181,6 +181,7 @@ def note_for(trial):
     spec = trial["spec"]
     result = trial["results"]
     finding = trial.get("finding") or {}
+    direction = finding.get("direction") or {}
     metric = (
         "win probability through ante 8"
         if spec["objective"] == "gold"
@@ -200,6 +201,10 @@ def note_for(trial):
         if trial["decision"] == "retained":
             worked = "The candidate cleared the paired development gate."
             failed = "Independent qualification is still required."
+        elif result.get("local_retain"):
+            failed = (
+                "The candidate had a negative cell in the universal transfer screen."
+            )
         elif result.get("different_traces") == 0:
             failed = "The candidate did not change any action tapes."
         learning = (
@@ -210,8 +215,10 @@ def note_for(trial):
             else "This sample is inconclusive about superiority."
         )
     return {
-        "question": f"Can this policy improve {metric} on {spec['deck'].title()} at {records.STAKES[spec['stake'] - 1]} Stake?",
-        "motivation": f"Compare {metric} against the current policy on the same development games.",
+        "question": direction.get("question")
+        or f"Can this policy improve {metric} on {spec['deck'].title()} at {records.STAKES[spec['stake'] - 1]} Stake?",
+        "motivation": direction.get("rationale")
+        or f"Compare {metric} against the current policy on the same development games.",
         "hypothesis": trial["hypothesis"],
         "deck": spec["deck"],
         "stake": spec["stake"],

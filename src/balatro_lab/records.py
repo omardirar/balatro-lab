@@ -11,6 +11,7 @@ STAKES = ("White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold")
 COHORTS = ("development", "adaptive", "heldout", "qualification")
 SUMMARY_KINDS = (
     "proposal",
+    "direction",
     "protocol",
     "results",
     "finding",
@@ -23,6 +24,7 @@ SUMMARY_KINDS = (
     "retry",
     "running",
     "regression",
+    "transfer",
     "provenance",
 )
 ACTIVITY_KINDS = (
@@ -43,13 +45,16 @@ ACTIVITY_KINDS = (
     "resumed",
     "paused",
     "schedule",
+    "direction",
+    "research_control",
+    "research_failure",
     "priority",
 )
 # The only inputs eligible for automatic scientist records. A stray held-out event
 # disqualifies the entire job even if the original job type was development.
 DEVELOPMENT = """json_extract(j.spec,'$.kind') != 'final'
  and not exists (select 1 from events hidden where hidden.job=j.id
-    and hidden.kind in ('protocol','results') and json_extract(hidden.payload,'$.split')!='development')"""
+    and hidden.kind in ('protocol','results') and json_extract(hidden.payload,'$.split') is not 'development')"""
 
 
 def cohort(spec, protocol):
@@ -101,6 +106,8 @@ def summarize(c, job, detail=False):
                 "retained"
                 if data.get("finding", {}).get("retained") and result["retain"]
                 else "rejected"
+                if result["regression"]
+                else "inconclusive"
             )
         elif group == "qualification":
             decision = "evaluated"
@@ -315,17 +322,32 @@ def completed(c, objective=None, since=None, development_only=False):
 
 def matrix(group, objective):
     cells = {}
+    trends = {}
     with store.read() as c:
         for measured in completed(c, objective):
             if measured["cohort"] == group:
-                cells.setdefault((measured["deck"], measured["stake"]), measured)
+                key = (measured["deck"], measured["stake"])
+                cells.setdefault(key, measured)
+                trend = trends.setdefault(key, [])
+                if len(trend) < 8:
+                    trend.append(
+                        {
+                            k: measured[k]
+                            for k in ("job", "n", "win_rate", "mean_ante", "at")
+                        }
+                    )
     return {
         "cohort": group,
         "objective": objective,
         "decks": DECKS,
         "stakes": STAKES,
         "cells": [
-            {"deck": deck, "stake": i, "sample": cells.get((deck, i))}
+            {
+                "deck": deck,
+                "stake": i,
+                "sample": cells.get((deck, i)),
+                "trend": trends.get((deck, i), []),
+            }
             for deck in DECKS
             for i in range(1, 9)
         ],
@@ -344,7 +366,10 @@ def weakest(rows, n=5):
 
 
 def overview():
+    from .autonomy import session
+
     with store.read() as c:
+        research = session(c)
         schedule = c.execute("select schedule from control where id=1").fetchone()[0]
         last = c.execute(
             "select payload from events where kind='schedule' and payload!='{}' order by id desc limit 1"
@@ -369,6 +394,7 @@ def overview():
             )
         ]
     return {
+        "research": research,
         "schedule": json.loads(schedule) if schedule else None,
         "previous": json.loads(last[0]) if last else None,
         "active": active,

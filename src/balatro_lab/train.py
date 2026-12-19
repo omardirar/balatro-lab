@@ -10,8 +10,8 @@ from pathlib import Path
 
 from .artifacts import MAX_DATA, MAX_MODEL, publish, read_verified, sha
 from .containment import GPU_NODES, invoke
-from .evaluate import batch, seeds
 from .context import DECKS, FEATURES
+from .evaluate import batch, seeds
 from .store import HOME, events, log, read, record_once
 
 

@@ -35,6 +35,10 @@ class Autonomy(StrictBody):
         return self
 
 
+class ResearchControl(StrictBody):
+    action: Literal["start", "pause", "resume", "stop"]
+
+
 class Priority(StrictBody):
     priority: int = Field(ge=0, le=5)
 
@@ -290,6 +294,16 @@ def evaluate_model(body: Evaluation):
         return {"id": store.submit(body.spec)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/control/research")
+def research_control(body: ResearchControl):
+    from balatro_lab.autonomy import control
+
+    try:
+        return control(body.action)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/control/autonomy")

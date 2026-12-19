@@ -17,7 +17,7 @@ from jackdaw.engine.actions import (
 
 from .arena import Arena
 from .containment import invoke
-from .context import Context
+from .context import DECKS, Context
 from .search import decide
 from .store import HOME, ROOT, events, log, record_once
 
@@ -187,6 +187,51 @@ def compare(base, trial, objective):
     }
 
 
+def universal_gate(job, spec, base, trial, model, base_model):
+    """Screen a local winner against the same baseline on every configuration."""
+    completed = {
+        (e["payload"]["deck"], e["payload"]["stake"]): e["payload"]
+        for e in events(job, "transfer", 120)
+    }
+    cells = [(deck, stake) for deck in DECKS for stake in range(1, 9)]
+    seedset = seeds("development", 128)[-4:]
+    for chunk in batched([cell for cell in cells if cell not in completed], 4):
+        items = [
+            (
+                spec.model_copy(update={"deck": deck, "stake": stake}),
+                seed,
+                program,
+                weights,
+                False,
+            )
+            for deck, stake in chunk
+            for program, weights in ((base, base_model), (trial, model))
+            for seed in seedset
+        ]
+        games = (game for game, _ in batch(spec, items))
+        for (deck, stake), rows in zip(chunk, batched(games, 8), strict=True):
+            result = compare(rows[:4], rows[4:], spec.objective)
+            payload = {
+                "deck": deck,
+                "stake": stake,
+                "seeds": seedset,
+                "results": result,
+            }
+            log(job, "transfer", **payload)
+            completed[deck, stake] = payload
+    losses = [
+        [deck, stake, completed[deck, stake]["results"]["delta"]]
+        for deck, stake in cells
+        if completed[deck, stake]["results"]["delta"] < 0
+    ]
+    return {
+        "configurations": len(cells),
+        "pairs_per_configuration": 4,
+        "negative_cells": losses,
+        "passed": not losses,
+    }
+
+
 def evaluate(job, spec, base, trial, model=None, base_model=None):
     split = "heldout" if spec.kind == "final" else "development"
     if split == "heldout" and (spec.games != 128 or spec.stake != 8):
@@ -235,5 +280,12 @@ def evaluate(job, spec, base, trial, model=None, base_model=None):
         previous["baseline", seed]["actions"] != previous["candidate", seed]["actions"]
         for seed in seedset
     )
+    if spec.universal and spec.kind == "cycle":
+        results["local_retain"] = results["retain"]
+        if results["local_retain"]:
+            results["transfer"] = universal_gate(
+                job, spec, base, trial, model, base_model
+            )
+            results["retain"] = results["transfer"]["passed"]
     record_once(job, "results", split=split, **results)
     return results

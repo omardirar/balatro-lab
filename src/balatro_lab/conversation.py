@@ -87,7 +87,7 @@ Data follows.
         "stream": False,
         "think": False,
         "keep_alive": 0,
-        "options": {"seed": 41, "temperature": 0, "num_ctx": 8192, "num_predict": 900},
+        "options": {"seed": 41, "temperature": 0, "num_ctx": 32768, "num_predict": 900},
         "messages": messages,
     }
     with ollama.local_client() as client:

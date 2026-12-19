@@ -8,6 +8,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .autonomy import Direction
 from .ollama import MODEL, local_client, response
 from .protocol import strict_loads
 from .scientist import Proposal, Review
@@ -33,7 +34,7 @@ class Inference(BaseModel):
         if self.options != {
             "seed": 41,
             "temperature": 0,
-            "num_ctx": 8192,
+            "num_ctx": 32768,
             "num_predict": 900,
         }:
             raise ValueError("Unexpected inference options")
@@ -41,6 +42,7 @@ class Inference(BaseModel):
             None,
             Proposal.model_json_schema(),
             Review.model_json_schema(),
+            Direction.model_json_schema(),
         ):
             raise ValueError("Unexpected inference schema")
         return self.model_dump(exclude_none=True)

@@ -15,27 +15,30 @@ ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("LAB_HOME", ROOT / "data")).resolve()
 
 
+Deck = Literal[
+    "red",
+    "blue",
+    "yellow",
+    "green",
+    "black",
+    "magic",
+    "nebula",
+    "ghost",
+    "abandoned",
+    "checkered",
+    "zodiac",
+    "painted",
+    "anaglyph",
+    "plasma",
+    "erratic",
+]
+
+
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     kind: Literal["cycle", "benchmark", "train", "final"] = "cycle"
     objective: Literal["gold", "endless"] = "gold"
-    deck: Literal[
-        "red",
-        "blue",
-        "yellow",
-        "green",
-        "black",
-        "magic",
-        "nebula",
-        "ghost",
-        "abandoned",
-        "checkered",
-        "zodiac",
-        "painted",
-        "anaglyph",
-        "plasma",
-        "erratic",
-    ] = "red"
+    deck: Deck = "red"
     stake: int = Field(8, ge=1, le=8)
     games: int = Field(6, ge=2, le=128)
     workers: int = Field(2, ge=1, le=6)
@@ -91,7 +94,7 @@ def read():
 def init():
     with db() as c:
         version = c.execute("pragma user_version").fetchone()[0]
-        if version > 1:
+        if version > 2:
             raise RuntimeError("Newer schema")
         if version == 0:
             c.execute("""create table jobs(id integer primary key, spec text not null,
@@ -108,6 +111,16 @@ def init():
             )
             c.execute("insert into control values(1,null,0)")
             c.execute("pragma user_version=1")
+        if version < 2:
+            c.execute("""create table research_session(
+                id integer primary key check(id=1), mode text not null, phase text not null,
+                generation integer not null, job integer references jobs, plan text,
+                failures integer not null, retry_at real not null, error text
+            )""")
+            c.execute(
+                "insert into research_session values(1,'stopped','stopped',0,null,null,0,0,null)"
+            )
+            c.execute("pragma user_version=2")
 
 
 def record(c, job, kind, data):
@@ -220,6 +233,8 @@ def claim():
             record(c, r[0], "blocked", {})
         row = c.execute(
             """select * from jobs where status='queued' and due<=? and
+          (not exists (select 1 from research_session s where s.job=jobs.id)
+           or exists (select 1 from research_session s where s.job=jobs.id and s.mode='running')) and
           (parent is null or parent in (select id from jobs where status='done'))
           order by priority desc,id limit 1""",
             (time.time(),),

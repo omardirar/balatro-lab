@@ -94,7 +94,7 @@ def ask(job, prompt, schema, validate=None):
             "options": {
                 "seed": 41,
                 "temperature": 0,
-                "num_ctx": 8192,
+                "num_ctx": 32768,
                 "num_predict": 900,
             },
             "messages": [

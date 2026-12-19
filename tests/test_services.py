@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from balatro_lab import health, relay, store
 from balatro_lab.ollama import MODEL
 
-OPTIONS = {"seed": 41, "temperature": 0, "num_ctx": 8192, "num_predict": 900}
+OPTIONS = {"seed": 41, "temperature": 0, "num_ctx": 32768, "num_predict": 900}
 
 
 def test_relay(monkeypatch):

@@ -8,10 +8,11 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import psutil
 
-from . import notebook
+from . import autonomy, notebook
 from .health import Monitor
 from .store import HOME, ROOT, Spec, claim, db, enqueue, fail, init, record, recover
 
@@ -161,7 +162,10 @@ def main(once=False):
         # PID 1 in a private PID namespace must explicitly handle termination.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     init()
-    with (HOME / "worker.lock").open("a") as lock:
+    with (
+        (HOME / "worker.lock").open("a") as lock,
+        ThreadPoolExecutor(max_workers=1) as planner,
+    ):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with db() as c:
             for row in c.execute("""select json_extract(payload,'$.pid'),json_extract(payload,'$.start')
@@ -194,6 +198,16 @@ def main(once=False):
                     )
                 next_notes = time.monotonic() + 60
             refill()
+            if not once:
+                future = planner.submit(autonomy.refill)
+                while not future.done():
+                    with db() as c:
+                        c.execute("update control set heartbeat=?", (time.time(),))
+                    monitor.update()
+                    time.sleep(0.5)
+                future.result()
+            else:
+                autonomy.refill()
             task = claim()
             if task:
                 run_one(*task, monitor=monitor)
