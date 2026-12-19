@@ -4,7 +4,9 @@ A local experimental research system for Balatro 1.0.1o. Open [the console](http
 
 ## Run from this checkout
 
-On the configured machine, run `scripts/start.sh` to start any missing user services. The launcher is idempotent. The worker picks up queued jobs and the persisted schedule. **Pause cycles** prevents another automatic submission. **Stop job** cancels a specific queued or running job. Pause first when stopping a continuous campaign. The interval shown is the minimum idle time between cycles. The dashboard's Start cycles button uses 60 seconds.
+On the configured machine, run `scripts/start.sh` to start any missing user services. Open the console and click **START RESEARCH**. Local Qwen reviews the development ledger, chooses the objective and experiment, and continues after the measured results are recorded. **PAUSE RESEARCH** lets active work finish before taking another decision. **RESUME RESEARCH** continues from the saved state. **STOP RESEARCH** cancels the active autonomous experiment and retains recorded evidence. The Scientist and Memory views show the reasoning and its supporting measurements.
+
+The universal training mode uses a minimum of two self-play games for each of the 120 deck and stake combinations, with extra games for weak or uncertain cells. A local winner must pass a separate 120-cell development transfer screen before it becomes the shared incumbent. An operator can withdraw a screened version with `.venv/bin/python -m balatro_lab.incumbent JOB_ID`. Qualification remains an explicit local operation. See [the research charter](docs/RESEARCH_CHARTER.md) and [verification](docs/UNIVERSAL_RESEARCH.md).
 
 For a new installation on Arch Linux x86-64 with Node/npm, uv, Git, GNU make, GCC, an NVIDIA driver, local Ollama and your Steam copy installed, run from the project root.
 

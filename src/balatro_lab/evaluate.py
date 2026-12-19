@@ -232,16 +232,29 @@ def universal_gate(job, spec, base, trial, model, base_model):
     }
 
 
-def evaluate(job, spec, base, trial, model=None, base_model=None):
+def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication=None):
     split = "heldout" if spec.kind == "final" else "development"
     if split == "heldout" and (spec.games != 128 or spec.stake != 8):
         raise ValueError("Final protocol requires 128 games at stake 8")
-    seedset = seeds(split, spec.games)
+    if replication is not None and split != "development":
+        raise ValueError("Replication requires development")
+    seedset = (
+        [
+            "R"
+            + hashlib.sha256(f"{PROTOCOL}/replication/{job}/{i}".encode())
+            .hexdigest()[:7]
+            .upper()
+            for i in range(spec.games)
+        ]
+        if replication
+        else seeds(split, spec.games)
+    )
     record_once(
         job,
         "protocol",
         version=PROTOCOL,
         context=Context(spec.deck, spec.stake, spec.objective).record(),
+        replication=replication,
         split=split,
         seeds=seedset,
         baseline=base.model_dump(),
@@ -280,7 +293,10 @@ def evaluate(job, spec, base, trial, model=None, base_model=None):
         previous["baseline", seed]["actions"] != previous["candidate", seed]["actions"]
         for seed in seedset
     )
-    if spec.universal and spec.kind == "cycle":
+    if replication:
+        results["local_retain"] = results["retain"]
+        results["retain"] = False
+    elif spec.universal and spec.kind == "cycle":
         results["local_retain"] = results["retain"]
         if results["local_retain"]:
             results["transfer"] = universal_gate(

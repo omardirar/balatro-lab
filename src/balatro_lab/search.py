@@ -15,7 +15,9 @@ from jackdaw.engine.actions import (
     PickPackCard,
     PlayHand,
     RedeemVoucher,
+    Reroll,
     SelectBlind,
+    SellCard,
     SkipPack,
     SwapJokersRight,
     UseConsumable,
@@ -52,6 +54,7 @@ class Program(BaseModel):
     beam: int = Field(default=2, ge=1, le=6)
     samples: int = Field(default=2, ge=0, le=6)
     reserve: int = Field(default=3, ge=0, le=20)
+    shop: Literal["legacy", "build"] = "legacy"
     rollout: Literal["score", "survival"] = "score"
     consumables: Literal["first", "preview"] = "first"
     rules: list[Rule] = Field(default_factory=list, max_length=8)
@@ -238,6 +241,99 @@ PREMIUM = {
     "j_stencil",
     "j_gros_michel",
 }
+FLAT_SCORING = {
+    "j_joker",
+    "j_jolly",
+    "j_zany",
+    "j_mad",
+    "j_crazy",
+    "j_droll",
+    "j_sly",
+    "j_wily",
+    "j_clever",
+    "j_devious",
+    "j_crafty",
+    "j_misprint",
+    "j_popcorn",
+    "j_ice_cream",
+    "j_banana",
+    "j_blue_joker",
+    "j_half",
+}
+FACE_JOKERS = {
+    "j_photograph",
+    "j_scary_face",
+    "j_smiley",
+    "j_business",
+    "j_sock_and_buskin",
+}
+COPY_JOKERS = {"j_blueprint", "j_brainstorm"}
+ECONOMY_JOKERS = {"j_golden", "j_egg", "j_delayed_grat", "j_rocket", "j_mail"}
+FLUSH_JOKERS = {"j_droll", "j_crafty", "j_ancient", "j_bloodstone", "j_onyx_agate"}
+
+
+def build_value(g, card, context, view):
+    keys = {joker.key for joker in g.jokers if joker.key != card.key}
+    key = card.key
+    faces = context.deck != "abandoned" or any(
+        c["rank"] in ("Jack", "Queen", "King") for c in view["deck"]
+    )
+    value = 3.5
+    if key in FLAT_SCORING:
+        value += 4 if g.ante <= 3 or not keys else 1.5
+    if key in SCALING:
+        value += 4 if g.ante <= 3 or context.objective == "endless" else 2
+    if key in PREMIUM:
+        value += 4
+    if key in FACE_JOKERS and not faces and "j_pareidolia" not in keys:
+        value -= 5
+    if (
+        key == "j_photograph"
+        and "j_chad" in keys
+        or key == "j_chad"
+        and "j_photograph" in keys
+    ):
+        value += 5
+    if key in COPY_JOKERS and not keys - COPY_JOKERS:
+        value -= 6
+    if key in FLUSH_JOKERS and context.deck == "checkered":
+        value += 3
+    if key in ECONOMY_JOKERS:
+        value += 1.5 if keys and g.ante <= 5 else -1.5
+    if card.rental:
+        value -= 2.5 if g.dollars < 15 else 1
+    if card.perishable:
+        value -= 1.5 if g.ante <= 5 else 0.5
+    return value
+
+
+def replacement(g, actions, program, context, view):
+    if len(g.jokers) < view["game"]["joker_slots"]:
+        return None
+    sales = [a for a in actions if isinstance(a, SellCard) and a.area == "jokers"]
+    if not sales:
+        return None
+    sell = min(
+        sales, key=lambda a: build_value(g, g.jokers[a.card_index], context, view)
+    )
+    old = g.jokers[sell.card_index]
+    for index, card in enumerate(g.shop_jokers):
+        if card.key.startswith("j_") and card.cost <= g.dollars + old.sell_cost:
+            gain = build_value(g, card, context, view) - build_value(
+                g, old, context, view
+            )
+            if gain >= 4 and build_value(g, card, context, view) >= 6:
+                trial = g.clone()
+                trial.step(sell)
+                buy = BuyCard(index)
+                if (
+                    not trial.check(buy)
+                    and purchase(trial, buy, program, context, view) > 0
+                ):
+                    return sell
+    return None
+
+
 PLANETS = {
     "c_pluto",
     "c_mercury",
@@ -259,6 +355,11 @@ def purchase(g, a, program, context, view):
         return 0
     if isinstance(a, SkipPack):
         return -1
+    if isinstance(a, Reroll) and program.shop == "build":
+        cost = view["current_round"]["reroll_cost"]
+        return (
+            1.25 if cost <= 5 and g.dollars >= cost + max(12, program.reserve) else -1
+        )
     if isinstance(a, BuyCard):
         c = g.shop_jokers[a.shop_index]
     elif isinstance(a, PickPackCard):
@@ -277,8 +378,11 @@ def purchase(g, a, program, context, view):
     def projection(cash, rental):
         projected = 0
         for turn in range(horizon):
-            interest = economy["interest_amount"] * min(
-                economy["interest_cap"] // 5, max(0, cash // 5)
+            interest = (
+                0
+                if context.deck == "green"
+                else economy["interest_amount"]
+                * min(economy["interest_cap"] // 5, max(0, cash // 5))
             )
             income = interest - economy["rental_rate"] * int(rental)
             projected += income * (0.8**turn)
@@ -301,6 +405,8 @@ def purchase(g, a, program, context, view):
             value += weight(program, g, "rental", context)
         if c.perishable:
             value -= 1
+        if program.shop == "build":
+            value += build_value(g, c, context, view) - 5 - 5 * (key in PREMIUM)
     elif key.startswith("p_"):
         value = (
             5 if "buffoon" in key and len(g.jokers) < economy["joker_slots"] else 2
@@ -331,4 +437,8 @@ def decide(view, program, objective="gold", allow_swap=True, net=None, examples=
             return a
     if g.phase == "selecting_hand":
         return tactical(view, g, actions, program, allow_swap, net, examples, context)
+    if program.shop == "build" and g.phase == "shop":
+        sale = replacement(g, actions, program, context, view)
+        if sale is not None:
+            return sale
     return max(actions, key=lambda a: purchase(g, a, program, context, view))

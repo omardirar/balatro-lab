@@ -19,7 +19,7 @@ def test_context_reaches_search_and_training_on_every_configuration():
         examples = []
         predictions = []
 
-        def net(rows):
+        def net(rows, predictions=predictions):
             predictions.extend(rows)
             return [0] * len(rows)
 
@@ -57,4 +57,4 @@ def test_universal_training_roster_is_balanced_and_pinned(tmp_path, monkeypatch)
     counts = Counter((deck, stake) for deck, stake, _ in roster)
     assert len(counts) == 120
     assert Counter(counts.values()) == {2: 90, 3: 30}
-    assert set(seed for _, _, seed in roster) == set(seeds("training", 3))
+    assert {seed for _, _, seed in roster} == set(seeds("training", 3))

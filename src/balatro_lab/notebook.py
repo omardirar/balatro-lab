@@ -233,6 +233,8 @@ def note_for(trial):
         if trial["decision"] == "retained":
             worked = "The candidate cleared the paired development gate."
             failed = "Independent qualification is still required."
+        elif trial["protocol"].get("replication"):
+            failed = "Replication records a new measurement. It does not change the incumbent."
         elif result.get("local_retain"):
             failed = (
                 "The candidate had a negative cell in the universal transfer screen."
@@ -410,7 +412,11 @@ def make_digest(*, manual=False):
             (since,),
         ).fetchall()
         failures = sorted({r["job"] for r in events if r["kind"] == "failed"})
-        active = c.execute("select schedule from control where id=1").fetchone()[0]
+        session = c.execute(
+            "select mode,phase,plan from research_session where id=1"
+        ).fetchone()
+        active = session["mode"] == "running"
+        direction = json.loads(session["plan"]) if session["plan"] else None
     with db() as c:
         created = c.execute(
             "select count(*) from entries where type='memory' and created>=?", (since,)
@@ -439,10 +445,11 @@ def make_digest(*, manual=False):
         "supported": [r["job"] for r in completed if r["direction"] == "improvement"],
         "regressions": [r["job"] for r in completed if r["regression"]],
         "memory": created,
+        "research": {"phase": session["phase"], "direction": direction},
         "next": next_idea,
         "questions": [{"job": n["job"], "text": n["next"]} for n in notes if n["next"]],
         "attention": (["Review failed experiments."] if failures else [])
-        + ([] if active else ["Autonomy is paused."]),
+        + ([] if active else [f"Research session is {session['mode']}."]),
     }
     with db(True) as c:
         if not manual:

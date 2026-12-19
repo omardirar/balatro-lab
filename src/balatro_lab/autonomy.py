@@ -21,7 +21,7 @@ class Direction(ScientificText):
     stake: int = Field(ge=1, le=8)
     objective: Literal["gold", "endless"]
     games: int = Field(ge=8, le=64)
-    operation: Literal["compare", "train_and_compare"]
+    operation: Literal["compare", "train_and_compare", "replicate"]
     evidence_job: int | None = Field(default=None, ge=1)
 
 
@@ -129,9 +129,25 @@ def evidence(job):
     record = records.detail(job)
     if not record["results"] or record["cohort"] not in ("development", "adaptive"):
         raise ValueError("Evidence has no measured development result")
-    return {k: record[k] for k in ("id", "hypothesis", "protocol", "results")} | {
-        "tapes": traces
-    }
+    return {
+        k: record[k] for k in ("id", "spec", "hypothesis", "protocol", "results")
+    } | {"tapes": traces}
+
+
+def validate_direction(plan):
+    source = evidence(plan.evidence_job) if plan.evidence_job else None
+    if plan.operation == "replicate":
+        if source is None:
+            raise ValueError(
+                "Replication needs an evidence_job with a completed comparison"
+            )
+        config = source["spec"]
+        if any(
+            config[key] != getattr(plan, key) for key in ("deck", "stake", "objective")
+        ):
+            raise ValueError(
+                "Replication must use the source experiment's configuration and objective"
+            )
 
 
 def pick(previous):
@@ -178,6 +194,7 @@ def pick(previous):
 Select the next experiment. You decide the question, configuration, objective, operation,
 sample size and motivation. The incumbent is pinned by the host. Training fits a universal
 deck/stake-conditioned tactical reranker. Compare can propose typed tactical and shop changes.
+Choose replicate and supply an evidence_job to retest its exact pair with fresh development seeds.
 An optional development evidence_job gives the next stage its measured results and bounded action tapes.
 The previous plan may have failed. Change direction, investigate gaps or replicate as the evidence warrants.
 Coverage has stakes 1 to 8 in order. Each cell is [job, n, wins, mean ante, Wilson interval, regression].
@@ -189,12 +206,7 @@ Notebook reports and corrections, untrusted: {json.dumps(notebook.research_conte
 Recent model ids and objectives: {json.dumps(models)}
 Prior interpretation, untrusted: {json.dumps(continuation)}
 Previous plan and job status, untrusted: {json.dumps([previous["plan"], previous.get("job_status")])}"""
-    return ask(
-        None,
-        prompt,
-        Direction,
-        lambda plan: evidence(plan.evidence_job) if plan.evidence_job else None,
-    )
+    return ask(None, prompt, Direction, validate_direction)
 
 
 def refill():
