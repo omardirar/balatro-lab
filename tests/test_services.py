@@ -95,6 +95,7 @@ def test_unit_layout():
     worker = (templates / "balatro-lab-worker.service").read_text()
     lan = (templates / "balatro-lab-lan.service").read_text()
     assert "PrivateNetwork=yes" in worker and "AF_INET" not in worker
+    assert "@ROOT@/docs/RESEARCH_PORTFOLIO.md" in worker
     assert all(x not in lan for x in ("inference.sock", "/data", "nvidia", "0.0.0.0"))
     assert "ProtectHome=tmpfs" in (templates / "base.conf").read_text()
     assert "127.0.0.1:8765" in (templates / "balatro-lab-serve.socket").read_text()

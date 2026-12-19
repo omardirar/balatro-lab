@@ -8,7 +8,7 @@ PartOf=balatro-lab-inference.socket balatro-lab-reader.socket
 [Service]
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
-BindReadOnlyPaths=@ROOT@/scripts/qualify.py @ROOT@/docs/SCIENTIST.md @ROOT@/docs/RESEARCH_CHARTER.md @ROOT@/tests @ROOT@/pyproject.toml @ROOT@/uv.lock %t/balatro-lab/inference.sock %t/balatro-lab/reader.sock @ROOT@/docs/RESEARCH_PLATFORM.md
+BindReadOnlyPaths=@ROOT@/scripts/qualify.py @ROOT@/docs/SCIENTIST.md @ROOT@/docs/RESEARCH_CHARTER.md @ROOT@/docs/RESEARCH_PORTFOLIO.md @ROOT@/tests @ROOT@/pyproject.toml @ROOT@/uv.lock %t/balatro-lab/inference.sock %t/balatro-lab/reader.sock @ROOT@/docs/RESEARCH_PLATFORM.md
 BindPaths=@ROOT@/data -/dev/nvidia0 -/dev/nvidiactl -/dev/nvidia-uvm
 ReadWritePaths=@ROOT@/data
 Nice=5
