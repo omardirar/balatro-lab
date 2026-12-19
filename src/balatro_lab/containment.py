@@ -8,8 +8,9 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from pathlib import Path
 
-from .store import ROOT
+ROOT = Path(__file__).resolve().parents[2]
 
 GPU_NODES = ["nvidia0", "nvidiactl", "nvidia-uvm"]
 MAX_REQUEST = 64 << 20
@@ -58,12 +59,6 @@ def sandbox_command(op: str, gpu: bool) -> list[str]:
         sys.base_prefix,
         "/python",
         "--ro-bind",
-        sysconfig.get_path("purelib"),
-        "/pkgs",
-        "--ro-bind",
-        str(ROOT / "src"),
-        "/app/src",
-        "--ro-bind",
         "/etc/ld.so.cache",
         "/etc/ld.so.cache",
         "--proc",
@@ -77,6 +72,33 @@ def sandbox_command(op: str, gpu: bool) -> list[str]:
         "--chdir",
         "/app",
     ]
+    if op == "prototype":
+        if gpu:
+            raise ValueError("CPU-only prototype")
+        for file in (
+            "__init__.py",
+            "compute.py",
+            "containment.py",
+            "prototype_runtime.py",
+        ):
+            args.extend(
+                [
+                    "--ro-bind",
+                    str(ROOT / "src/balatro_lab" / file),
+                    "/app/src/balatro_lab/" + file,
+                ]
+            )
+    else:
+        args.extend(
+            [
+                "--ro-bind",
+                sysconfig.get_path("purelib"),
+                "/pkgs",
+                "--ro-bind",
+                str(ROOT / "src"),
+                "/app/src",
+            ]
+        )
     if gpu:
         for node in GPU_NODES:
             path = f"/dev/{node}"

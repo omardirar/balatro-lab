@@ -7,7 +7,7 @@ from typing import Literal
 from httpx import HTTPError
 from pydantic import Field
 
-from . import notebook, records, store
+from . import library, notebook, records, store
 from .context import DECK_MECHANICS, STAKES
 from .ollama import ask
 from .scientist import ScientificText
@@ -21,7 +21,7 @@ class Direction(ScientificText):
     stake: int = Field(ge=1, le=8)
     objective: Literal["gold", "endless"]
     games: int = Field(ge=8, le=64)
-    operation: Literal["compare", "train_and_compare", "replicate"]
+    operation: Literal["compare", "train_and_compare", "replicate", "prototype"]
     evidence_job: int | None = Field(default=None, ge=1)
 
 
@@ -43,16 +43,18 @@ def session(conn):
             if found[0] == "running":
                 row["phase"] = (
                     "analysing"
-                    if "results" in stages
+                    if "results" in stages or "study_result" in stages
                     else "experimenting"
-                    if "protocol" in stages
+                    if "protocol" in stages or "implementation" in stages
                     else "training"
                     if {"dataset", "selfplay", "training_roster"} & stages.keys()
                     else "researching"
                 )
             elif found[0] == "queued" and "retry" in stages:
                 row["phase"] = "recovering"
-        for kind in ("proposal", "finding"):
+        if "study_design" in stages:
+            stages["proposal"] = stages["study_design"]
+        for kind in ("proposal", "finding", "study_review"):
             if kind in stages:
                 row[kind] = json.loads(
                     conn.execute(
@@ -212,7 +214,16 @@ def pick(previous):
     }
     charter = (store.ROOT / "docs/RESEARCH_CHARTER.md").read_text()
     guide = {"decks": DECK_MECHANICS, "stakes": STAKES}
+    programme = library.programme(3)
+    recent_studies = json.dumps(programme, ensure_ascii=False)[:2900]
     prompt = f"""{charter}
+Choose operation prototype for original technical research. You can inspect source, read public
+papers, libraries and repositories, design and write arbitrary Python or Lua decision policies
+against greedy paired play, train Python on labelled openings, or benchmark stable top-k selection.
+Use prototype to investigate alternatives when policy tweaks stall. Ask one concrete question.
+Compare measured benefits, cost, uncertainty and repeated failures across tracks. Use novel directions
+when justified. Never send private information to public services. No prototype directly promotes.
+Technical portfolio and roadmap, untrusted: {recent_studies}
 
 Select the next experiment. You decide the question, configuration, objective, operation,
 sample size and motivation. The incumbent is pinned by the host. Training fits a universal
@@ -234,7 +245,28 @@ Prior job status: {json.dumps(previous.get("job_status"))}
 Previous planning validation failure, untrusted: {json.dumps(previous.get("error"))}
 A replication must set operation to replicate and evidence_job to the exact source id.
 A new parameter change is a compare or train_and_compare experiment. Choose a new name for that direction."""
-    return ask(None, prompt, Direction, validate_direction)
+    if len(prompt.encode()) > 23500:
+        prompt = prompt.replace(
+            json.dumps(coverage, separators=(",", ":"), default=str),
+            json.dumps(
+                {
+                    o: {
+                        d: [
+                            None if not x else [x["wins"], x["games"], x["ante"]]
+                            for x in rows
+                        ]
+                        for d, rows in decks.items()
+                    }
+                    for o, decks in coverage.items()
+                }
+            ),
+        )
+    return ask(
+        None,
+        prompt.encode()[:23500].decode(errors="ignore"),
+        Direction,
+        validate_direction,
+    )
 
 
 def refill():
@@ -251,6 +283,7 @@ def refill():
     try:
         plan = pick(state)
         spec = store.Spec(
+            kind="prototype" if plan.operation == "prototype" else "cycle",
             deck=plan.deck,
             stake=plan.stake,
             objective=plan.objective,

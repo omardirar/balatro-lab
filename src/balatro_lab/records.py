@@ -10,6 +10,13 @@ DECKS = get_args(store.Spec.model_fields["deck"].annotation)
 STAKES = ("White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold")
 COHORTS = ("development", "adaptive", "heldout", "qualification")
 SUMMARY_KINDS = (
+    "study_design",
+    "study_review",
+    "study_result",
+    "assessment",
+    "study_protocol",
+    "dependency",
+    "review_request",
     "withdrawn",
     "incumbent",
     "proposal",
@@ -30,6 +37,15 @@ SUMMARY_KINDS = (
     "provenance",
 )
 ACTIVITY_KINDS = (
+    "study_design",
+    "assessment",
+    "source_request",
+    "dependency",
+    "study_review",
+    "study_result",
+    "trial_error",
+    "implementation",
+    "review_request",
     "queued",
     "running",
     "proposal",
@@ -98,10 +114,10 @@ def fields(c, job):
 def summarize(c, job, detail=False):
     spec = json.loads(job["spec"])
     data, latest = fields(c, job["id"])
-    proposal = data.get("proposal", {})
+    proposal = data.get("proposal", data.get("study_design", {}))
     protocol = data.get("protocol", {})
     result = data.get("results")
-    decision = None
+    decision = data.get("study_review", {}).get("disposition")
     group = cohort(spec, protocol)
     if result and job["status"] == "done":
         if group == "adaptive":
@@ -145,6 +161,34 @@ def summarize(c, job, detail=False):
         "error": public_error(data["failed"]["error"]) if data.get("failed") else None,
     }
     if detail:
+        if spec["kind"] == "prototype" and group == "development":
+            info["study"] = {
+                k: data[k]
+                for k in (
+                    "study_design",
+                    "assessment",
+                    "study_review",
+                    "study_result",
+                    "study_protocol",
+                    "dependency",
+                    "review_request",
+                )
+                if k in data
+            }
+            info["study"]["sources"] = [
+                json.loads(r[0])
+                for r in c.execute(
+                    "select payload from events where job=? and kind='source_read' order by id",
+                    (job["id"],),
+                )
+            ]
+            info["study"]["attempts"] = [
+                json.loads(r[0])
+                for r in c.execute(
+                    "select payload from events where job=? and kind in ('implementation','trial_error') order by id",
+                    (job["id"],),
+                )
+            ]
         info["direction"] = data.get("direction")
         info["parent_model"] = data.get("incumbent", {}).get("job")
         info["dataset"] = data.get("dataset")
@@ -170,7 +214,7 @@ def summarize(c, job, detail=False):
                     },
                 }
                 for row in c.execute(
-                    "select id,payload from events where job=? and kind='game' order by id",
+                    "select id,payload from events where job=? and kind in ('game','study_game') order by id",
                     (job["id"],),
                 )
             ]
@@ -182,7 +226,7 @@ def compact_summary(c, job):
     spec = json.loads(job["spec"])
     row = c.execute(
         """select json_extract(payload,'$.hypothesis') from events
-        where job=? and kind='proposal' order by id desc limit 1""",
+        where job=? and kind in ('proposal','study_design') order by id desc limit 1""",
         (job["id"],),
     ).fetchone()
     protocol = c.execute(
@@ -231,7 +275,7 @@ def page(
         where.append("j.status in ('queued','running')")
     if query:
         where.append("""(j.id=? or instr(lower(j.spec),lower(?))>0 or exists
-        (select 1 from events where job=j.id and kind='proposal' and instr(lower(json_extract(payload,'$.hypothesis')),lower(?))>0))""")
+        (select 1 from events where job=j.id and kind in ('proposal','study_design') and instr(lower(json_extract(payload,'$.hypothesis')),lower(?))>0))""")
         args.extend([query.lstrip("#"), query, query])
     with store.read() as c:
         rows = c.execute(
@@ -299,6 +343,7 @@ def completed(c, objective=None, since=None, development_only=False):
     """Most recent complete result per run. Never pool adaptive data across policies."""
     where = [
         "j.status='done'",
+        "json_extract(j.spec,'$.kind')!='prototype'",
         "e.kind='results'",
         "e.id=(select max(id) from events where job=j.id and kind='results')",
     ]

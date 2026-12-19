@@ -107,6 +107,9 @@ def read_source(req):
     elif provider == "arxiv":
         url = f"https://arxiv.org/abs/{escaped}"
     else:
+        for domain, base in DOCS.items():
+            if key.startswith(base.removeprefix("https://")):
+                key = domain + "/" + key.removeprefix(base.removeprefix("https://"))
         site, path = key.split("/", 1)
         if site not in DOCS:
             raise ValueError("Unknown documentation origin")

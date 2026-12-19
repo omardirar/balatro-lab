@@ -12,7 +12,7 @@ def selected(objective):
             """select j.id, p.payload from jobs j
             join events r on r.job=j.id and r.kind='results'
             join events p on p.job=j.id and p.kind='protocol'
-            where j.status='done' and json_extract(j.spec,'$.universal')=1
+            where j.status='done' and json_extract(j.spec,'$.kind')!='prototype' and json_extract(j.spec,'$.universal')=1
               and json_extract(j.spec,'$.objective')=?
               and json_extract(r.payload,'$.retain')=1
               and json_extract(r.payload,'$.transfer.passed')=1 and """

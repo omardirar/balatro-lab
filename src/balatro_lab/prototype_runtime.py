@@ -3,8 +3,8 @@
 import base64
 import ctypes as ct
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 
 def lua(code):
@@ -63,7 +63,7 @@ def serve():
         functions = lua(header["source"])
     else:
         functions = {"__name__": "candidate"}
-        exec(compile(header["source"], "candidate.py", "exec"), functions)
+        exec(compile(header["source"], "candidate.py", "exec"), functions)  # noqa: S102 - disposable seccomp child only
     print("true", flush=True)
     for line in sys.stdin.buffer:
         name, args = json.loads(line)

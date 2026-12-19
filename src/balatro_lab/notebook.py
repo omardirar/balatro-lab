@@ -234,6 +234,37 @@ def research_context(deck=None, stake=None, limit=8):
 
 def note_for(trial):
     spec = trial["spec"]
+    if "study" in trial:
+        study = trial["study"]
+        measured = study.get("study_result", {})
+        review = study.get("study_review", {})
+        plan = trial.get("direction") or {}
+        outcome = "No valid benchmark."
+        if measured.get("speedup"):
+            outcome = f"Median batch times on {measured['positions']} openings were {measured['baseline']} ns for baseline and {measured['candidate']} ns for candidate."
+        elif measured.get("metric"):
+            outcome = f"Paired {measured['metric']} difference {measured['delta']:+.4g} with sign test p = {measured['sign_p']:.4g}."
+        return {
+            "question": plan.get("question"),
+            "motivation": plan.get("rationale"),
+            "hypothesis": trial["hypothesis"],
+            "deck": spec["deck"],
+            "stake": spec["stake"],
+            "objective": spec["objective"],
+            "setup": study.get("study_protocol"),
+            "status": trial["status"],
+            "results": None,
+            "decision": trial["decision"],
+            "outcome": outcome,
+            "worked": None,
+            "failed": trial["error"]
+            or ("Failed correctness checks" if measured.get("failed") else None),
+            "learned": "Technical screening only. The incumbent remains unchanged.",
+            "interpretation": review.get("conclusion"),
+            "next": review.get("next_hypothesis"),
+            "epochs": None,
+            "technical": True,
+        }
     result = trial["results"]
     finding = trial.get("finding") or {}
     direction = finding.get("direction") or {}
@@ -310,6 +341,18 @@ def memories(note):
             "Qwen",
             "proposal",
         )
+    if note.get("technical"):
+        yield (
+            "Failed approaches"
+            if note["failed"] or note["decision"] == "reject"
+            else "Search discoveries",
+            "Verified fact",
+            "Technical measurement",
+            note["outcome"],
+            "Scope limited to recorded inputs",
+            "host",
+            "study_result",
+        )
     if note["results"]:
         result = note["results"]
         trial = result["candidate"]
@@ -352,7 +395,7 @@ def memories(note):
             note["interpretation"],
             "Unverified model interpretation",
             "Qwen",
-            "finding",
+            "study_review" if note.get("technical") else "finding",
         )
     if note["next"]:
         yield (
@@ -362,7 +405,7 @@ def memories(note):
             note["next"],
             "Awaiting a separate trial",
             "Qwen",
-            "finding",
+            "study_review" if note.get("technical") else "finding",
         )
 
 
@@ -374,7 +417,7 @@ def sync_notes():
         ids = [
             row[0]
             for row in c.execute(
-                """select j.id from jobs j where json_extract(j.spec,'$.kind')='cycle'
+                """select j.id from jobs j where json_extract(j.spec,'$.kind') in ('cycle','prototype')
             and j.status in ('done','failed','cancelled','blocked') and """
                 + records.DEVELOPMENT
                 + " order by j.id"

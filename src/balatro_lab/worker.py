@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import psutil
 
-from . import autonomy, notebook
+from . import autonomy, library, notebook
 from .health import Monitor
 from .store import HOME, ROOT, Spec, claim, db, enqueue, fail, init, record, recover
 
@@ -236,6 +236,7 @@ def main(once=False):
             if time.monotonic() >= next_notes and not once:
                 try:
                     notebook.maintain()
+                    library.sync()
                 except Exception:
                     logging.getLogger(__name__).exception(
                         "Notebook update failed. Research ledger remains separate."

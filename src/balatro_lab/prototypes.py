@@ -11,7 +11,7 @@ from itertools import combinations
 from statistics import median
 
 from jackdaw.core import Game, Legality
-from jackdaw.engine.actions import SelectBlind, PlayHand, Discard, encode_action
+from jackdaw.engine.actions import Discard, PlayHand, SelectBlind, encode_action
 
 from . import evaluate, store
 from .arena import Arena
@@ -85,7 +85,7 @@ def machine(source, language="python", wheel=None):
 
         try:
             if (
-                exchange(dict(source=source, language=language, wheel=wheel))
+                exchange({"source": source, "language": language, "wheel": wheel})
                 is not True
             ):
                 raise ValueError("Prototype refused")
@@ -122,7 +122,7 @@ def ranking(spec, implementation):
                 != sorted(range(len(values)), key=lambda i: (-values[i], i))[:k]
             ):
                 raise ValueError(
-                    f"Incorrect stable top-k on {len(values)} scores, k={k}"
+                    f"Incorrect stable top-k on {values[:10]}, k={k}, returned {str(result)[:100]}"
                 )
             return elapsed
 
@@ -133,18 +133,18 @@ def ranking(spec, implementation):
                 fn = (base, candidate)[index]
                 times[index].append(sum(check(fn, x, 8) for x in fixtures))
     a, b = map(median, times)
-    return dict(
-        metric="median round trip ns per batch",
-        baseline=a,
-        candidate=b,
-        speedup=a / b,
-        batches_ns=times,
-        positions=len(fixtures),
-        scores=sum(map(len, fixtures)),
-        tests=len(cases),
-        correct=True,
-        reviewable=b < a * 0.9 and sum(y < x for x, y in zip(*times)) >= 8,
-    )
+    return {
+        "metric": "median round trip ns per batch",
+        "baseline": a,
+        "candidate": b,
+        "speedup": a / b,
+        "batches_ns": times,
+        "positions": len(fixtures),
+        "scores": sum(map(len, fixtures)),
+        "tests": len(cases),
+        "correct": True,
+        "reviewable": b < a * 0.9 and sum(y < x for x, y in zip(*times)) >= 8,
+    }
 
 
 def observation(view, spec):
@@ -167,9 +167,10 @@ def observation(view, spec):
         else:
             options.append((action, 0))
     return options, [
-        dict(
-            view=view, context=Context(spec.deck, spec.stake, spec.objective).record()
-        ),
+        {
+            "view": view,
+            "context": Context(spec.deck, spec.stake, spec.objective).record(),
+        },
         [encode_action(a) for a, _ in options],
         [score for _, score in options],
     ]
@@ -179,12 +180,12 @@ def agents(job, spec, implementation, model=None):
     sides = []
     costs = []
     for label, program in [
-        ("baseline", dict(source=GREEDY)),
+        ("baseline", {"source": GREEDY}),
         ("candidate", implementation),
     ]:
         rows = []
 
-        def policy(view):
+        def policy(view, label=label):
             options, args = observation(view, spec)
             index = fn("decide", *args, model if label == "candidate" else None)
             if type(index) != int or not 0 <= index < len(options):
@@ -203,8 +204,8 @@ def agents(job, spec, implementation, model=None):
             store.log(job, "study_game", side=label, **clean)
         sides.append(rows)
     result = evaluate.compare(*sides, spec.objective)
-    return result | dict(
-        reviewable=result.pop("retain") and spec.games >= 32,
-        seconds=costs,
-        tests=len(costs),
-    )
+    return result | {
+        "reviewable": result.pop("retain") and spec.games >= 32,
+        "seconds": costs,
+        "tests": len(costs),
+    }

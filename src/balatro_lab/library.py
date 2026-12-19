@@ -20,7 +20,9 @@ KINDS = (
     "trial_error",
     "failed",
     "source_read",
-    "study_tests",
+    "dependency",
+    "study_protocol",
+    "dependency_error",
     "review_request",
     "model",
     "results",
@@ -96,16 +98,52 @@ def sync():
 
 
 def search(query, limit=6, *, local=False):
-    terms = re.findall(r"[a-zA-Z0-9_]{2,}", query)[:12]
+    terms = re.findall(r"[a-zA-Z0-9_]{2,}", query)[:24]
+    terms = [
+        t
+        for t in terms
+        if t.lower()
+        not in {
+            "the",
+            "can",
+            "of",
+            "on",
+            "in",
+            "for",
+            "and",
+            "or",
+            "to",
+            "is",
+            "it",
+            "are",
+            "if",
+            "with",
+            "an",
+            "be",
+        }
+    ]
     if not terms or not (store.HOME / "library.db").exists():
         return []
     with closing(index()) as db, store.read() as ledger:
+        direct = []
+        for module, symbol in re.findall(r"\b([a-z_]+)\.([a-z_]+)\b", query.lower()):
+            if symbol == "py":
+                continue
+            hit = db.execute(
+                "select ref,job,category,body text from docs where job is null and ref glob ? and instr(body,?)>0 limit 1",
+                (f"src/balatro_lab/{module}.py:*", "def " + symbol + "("),
+            ).fetchone()
+            if hit:
+                start = hit["text"].find("def " + symbol + "(")
+                direct.append(dict(hit) | {"text": hit["text"][start : start + 720]})
+        if len(direct) >= limit:
+            return direct[:limit]
         rows = db.execute(
             """select ref,job,category,snippet(docs,3,'','',' … ',48) text from docs
             where docs match ? and (?=0 or job is null) order by rank limit ?""",
             (" OR ".join('"' + t + '"' for t in terms), int(local), limit * 3),
         )
-        output = []
+        output = direct
         for row in rows:
             if (
                 row["job"]
@@ -115,7 +153,64 @@ def search(query, limit=6, *, local=False):
                 ).fetchone()
             ):
                 continue
+            if any(item["ref"] == row["ref"] for item in direct):
+                continue
             output.append(dict(row) | {"text": row["text"][:720]})
             if len(output) == limit:
                 break
         return output
+
+
+def programme(limit=8, before=None):
+    """One row per study. Count technical outcomes separately from game wins."""
+    with store.read() as db:
+        rows = db.execute(
+            """select j.id,j.status,j.created,
+        json_extract(p.payload,'$.question') question,
+        json_extract(d.payload,'$.track') track,
+        json_extract(d.payload,'$.protocol') protocol,
+        json_extract(d.payload,'$.language') language,
+        json_extract(d.payload,'$.dependency') dependency,
+        json_extract(r.payload,'$.disposition') disposition,
+        json_extract(r.payload,'$.next_hypothesis') next,
+        json_extract(r.payload,'$.conclusion') conclusion,
+        json_extract(t.payload,'$.reviewable') reviewable,
+        json_extract(t.payload,'$.failed') failed,
+        (select sum(json_extract(u.payload,'$.seconds')) from events u where u.job=j.id and u.kind='usage') seconds
+        from jobs j left join events p on p.job=j.id and p.kind='direction'
+        left join events d on d.job=j.id and d.kind='study_design'
+        left join events t on t.job=j.id and t.kind='study_result'
+        left join events r on r.job=j.id and r.kind='study_review'
+        where json_extract(j.spec,'$.kind')='prototype' and """
+            + records.DEVELOPMENT
+            + " order by j.id desc"
+        )
+        tracks = {}
+        questions = set()
+        items = []
+        for r in rows:
+            key = r["track"] or "Unassigned"
+            t = tracks.setdefault(
+                key,
+                {
+                    "studies": 0,
+                    "seconds": 0,
+                    "failures": 0,
+                    "reviewable": 0,
+                    "repeated_questions": 0,
+                },
+            )
+            t["studies"] += 1
+            question = (r["question"] or "").strip().casefold()
+            t["repeated_questions"] += int(question in questions)
+            questions.add(question)
+            t["seconds"] += round(r["seconds"] or 0, 1)
+            t["failures"] += int(bool(r["failed"]) or r["status"] == "failed")
+            t["reviewable"] += int(bool(r["reviewable"]))
+            if len(items) <= limit and (not before or r["id"] < before):
+                items.append(dict(r))
+    return {
+        "tracks": tracks,
+        "items": items[:limit],
+        "before": items[limit - 1]["id"] if len(items) > limit else None,
+    }

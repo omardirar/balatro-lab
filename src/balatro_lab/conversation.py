@@ -2,7 +2,7 @@
 
 import json
 
-from . import notebook, ollama, records, store
+from . import library, notebook, ollama, records, store
 
 
 def context():
@@ -54,6 +54,7 @@ def context():
 
 def answer(question):
     facts = context()
+    facts["technical_sources"] = library.search(question, 3)
     sources = sorted(
         {
             row["job"]
@@ -61,6 +62,7 @@ def answer(question):
             for row in facts[key]
         }
         | set(facts["failed"])
+        | {r["job"] for r in facts["technical_sources"] if r["job"]}
     )
     if facts["active_proposal"]:
         sources.append(facts["active_proposal"]["job"])

@@ -12,6 +12,7 @@ from .autonomy import Direction
 from .ollama import MODEL, local_client, response
 from .protocol import strict_loads
 from .scientist import Proposal, Review
+from .studies import SCHEMAS
 
 
 class Message(BaseModel):
@@ -43,6 +44,7 @@ class Inference(BaseModel):
             Proposal.model_json_schema(),
             Review.model_json_schema(),
             Direction.model_json_schema(),
+            *(schema.model_json_schema() for schema in SCHEMAS),
         ):
             raise ValueError("Unexpected inference schema")
         return self.model_dump(exclude_none=True)

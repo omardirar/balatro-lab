@@ -62,6 +62,19 @@ class Evaluation(StrictBody):
         return self
 
 
+@router.get("/programme")
+def programme(
+    q: str = Query("", max_length=160),
+    limit: int = Query(8, ge=1, le=30),
+    before: int | None = Query(None, ge=1),
+):
+    from balatro_lab import library
+
+    return library.programme(limit, before) | {
+        "matches": library.search(q, 10) if q else []
+    }
+
+
 @router.get("/health")
 def status():
     with store.read() as c:
@@ -198,7 +211,7 @@ def experiments(
     objective: Literal["gold", "endless"] | None = None,
     status: Literal["queued", "running", "done", "failed", "cancelled", "blocked"]
     | None = None,
-    kind: Literal["cycle", "benchmark", "train", "final"] | None = None,
+    kind: Literal["cycle", "benchmark", "train", "prototype", "final"] | None = None,
     active: bool = False,
     compact: bool = False,
 ):
@@ -309,6 +322,8 @@ def ask(body: Question):
 
 @router.post("/control/jobs", status_code=202)
 def start_job(spec: store.Spec):
+    if spec.kind == "prototype":
+        raise HTTPException(422, "Prototypes require a scientist direction")
     if spec.kind == "final":
         raise HTTPException(422, "Final evaluation is local operator only")
     try:
