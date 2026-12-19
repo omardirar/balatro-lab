@@ -131,6 +131,7 @@ function App() {
   const research = overview?.research;
   const active = research?.plan;
   const latest = research?.latest_finding;
+  const activeJob = overview?.active?.find((job) => job.id === research?.job);
   const cell = matrix?.cells.find((item) => `${item.deck}-${item.stake}` === cellKey);
   const openExperiment = (id) => { select(id); location.hash = "experiments"; };
   const controls = [
@@ -171,6 +172,7 @@ function App() {
         <p>{active.question}</p>
         <p className="muted">{active.rationale}</p>
         {research.proposal && <p><strong>Hypothesis</strong> {research.proposal.hypothesis}</p>}
+        {activeJob?.latest?.progress != null && <label>Experiment progress <progress max="1" value={activeJob.latest.progress} /></label>}
         {research.job && <button className="secondary" onClick={() => openExperiment(research.job)}>Experiment #{research.job} · {research.job_status}</button>}
       </div> : <p className="muted">Start research to let Qwen review coverage and choose an experiment.</p>}
       {latest && <div className="subsection">
@@ -189,6 +191,7 @@ function App() {
       </section>
       <section>
         <h2>Development evidence</h2>
+        <p className="muted">Shared incumbent · Standard {overview?.universal_incumbents?.gold?.job ? `#${overview.universal_incumbents.gold.job}` : "heuristic"} · Endless {overview?.universal_incumbents?.endless?.job ? `#${overview.universal_incumbents.endless.job}` : "heuristic"}</p>
         <p className="muted">{overview?.regressions ?? "—"} recorded regressions · {overview?.counts?.failed ?? 0} failed jobs</p>
         <div className="columns">
           <div><h3>Lowest measured win rates</h3>{overview?.weakest.map((row) => <p key={row.job}>{row.deck} · {stakes[row.stake - 1]} · {pct(row.win_rate)} ({row.wins}/{row.n})</p>)}</div>
@@ -255,11 +258,21 @@ function App() {
         {cell.sample ? <>
           <p>{cell.sample.n} paired seeds · model {cell.sample.model ?? "heuristic"} · {when(cell.sample.at)}</p>
           <p>Win interval {cell.sample.ci95.map(pct).join("–")} · Mean ante {fmt(cell.sample.mean_ante)} · {cell.sample.direction}</p>
+          <p>Mean score {fmt(cell.sample.mean_score)} · Peak hand {fmt(cell.sample.peak)}</p>
+          {cell.sample.n < 32 && <p className="muted">Small development sample.</p>}
           <p className="muted">Development measurements are specific to each recorded candidate and seed protocol.</p>
           <details><summary>Recent measurements</summary>{cell.trend.map((row) => <p key={row.job}>{when(row.at)} · {objective === "endless" ? fmt(row.mean_ante) : pct(row.win_rate)} · {row.n} seeds</p>)}</details>
           <button className="secondary" onClick={() => openExperiment(cell.sample.job)}>Open experiment #{cell.sample.job}</button>
         </> : <p>Insufficient evidence. No completed evaluation in this study.</p>}
       </div>}
+      {matrix?.measured > 0 && <details className="subsection">
+        <summary>Compare measured decks and stakes</summary>
+        <div className="columns">
+          <div><h3>Decks</h3>{decks.map((deck) => <CoverageMetric key={deck} label={deck} samples={matrix.cells.filter((cell) => cell.deck === deck && cell.sample)} objective={objective} />)}</div>
+          <div><h3>Stakes</h3>{stakes.map((stake, i) => <CoverageMetric key={stake} label={stake} samples={matrix.cells.filter((cell) => cell.stake === i + 1 && cell.sample)} objective={objective} />)}</div>
+        </div>
+        <p className="muted">Each mean weights measured cells equally. Cells can have different candidate versions.</p>
+      </details>}
     </section>}
     {tab === "Memory" && <section>
       <div className="section-title"><h2>Research notebook</h2></div>
@@ -294,11 +307,26 @@ function App() {
     </section></>}
     {(tab === "Overview" || tab === "Memory") && <section>
       <div className="section-title"><div><p className="eyebrow">REPORTS</p><h2>Research digests</h2></div></div>
-      <div className="digest-list">{digests.map((digest) => <details key={digest.id}><summary>{when(digest.created)} · {digest.runs} completed measurements · {digest.failures.length} failures</summary><div className="digest-content">{Object.entries(digest).filter(([key]) => !["id", "created", "job"].includes(key)).map(([key, value]) => <details key={key}><summary>{key.replaceAll("_", " ")}</summary><pre>{JSON.stringify(value, null, 2)}</pre></details>)}</div></details>)}</div>
-      <div className="row settings"><span>Automatic digest period · 24 hours</span><button className="secondary" disabled={busy} onClick={() => send("digests/settings", { enabled: true, hours: 24 })}>Enable daily digests</button></div>
+      <div className="digest-list">{digests.map((digest) => <details key={digest.id}>
+        <summary>{when(digest.created)} · {digest.runs} measurements · {digest.failures.length} failures</summary>
+        <div className="digest-content">
+          <h3>Measured results</h3>
+          {digest.changes.slice(0, 10).map((row) => <p key={row.job}><button className="link" onClick={() => openExperiment(row.job)}>#{row.job} {row.deck} · {stakes[row.stake - 1]}</button> {row.objective === "endless" ? `Mean ante ${fmt(row.mean_ante)}` : `${row.wins}/${row.n} wins`} · {row.direction}</p>)}
+          {digest.failures.length > 0 && <p>Failed experiments {digest.failures.map((id) => `#${id}`).join(", ")}</p>}
+          <p>{digest.memory} notebook entries · {digest.counts?.model ?? 0} model versions</p>
+          {digest.research?.direction && <p>Research direction · {digest.research.direction.direction}</p>}
+          {digest.next && <><h3>Qwen’s next question</h3><p>{digest.next.text}</p></>}
+        </div>
+      </details>)}</div>
     </section>}
     <footer>Local research records · development results do not establish held-out performance.</footer>
   </main></div>;
+}
+
+function CoverageMetric({ label, samples, objective }) {
+  const field = objective === "endless" ? "mean_ante" : "win_rate";
+  const mean = samples.length ? samples.reduce((total, cell) => total + cell.sample[field], 0) / samples.length : null;
+  return <div className="coverage-metric"><span>{label}</span>{mean != null && <meter aria-label={`${label} mean`} min="0" max={objective === "endless" ? Math.max(10, mean) : 1} value={mean} />}<b>{mean == null ? "—" : objective === "endless" ? fmt(mean) : pct(mean)}</b><small>{samples.length} cells</small></div>;
 }
 
 function Metric({ label, value, suffix }) { return <div className="metric"><span>{label}</span><b>{value == null ? "—" : `${fmt(value)}${suffix}`}</b></div>; }

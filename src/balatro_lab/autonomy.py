@@ -135,6 +135,13 @@ def evidence(job):
 
 
 def validate_direction(plan):
+    if (
+        plan.direction.casefold().strip() in {"replicate", "replication"}
+        and plan.operation != "replicate"
+    ):
+        raise ValueError(
+            "Set operation to replicate and cite an evidence_job to reuse the exact pair"
+        )
     source = evidence(plan.evidence_job) if plan.evidence_job else None
     if plan.operation == "replicate":
         if source is None:

@@ -45,7 +45,6 @@ def test_universal_training_roster_is_balanced_and_pinned(tmp_path, monkeypatch)
     from collections import Counter
 
     from balatro_lab import store
-    from balatro_lab.evaluate import seeds
     from balatro_lab.train import training_roster
 
     monkeypatch.setattr(store, "HOME", tmp_path)
@@ -57,4 +56,8 @@ def test_universal_training_roster_is_balanced_and_pinned(tmp_path, monkeypatch)
     counts = Counter((deck, stake) for deck, stake, _ in roster)
     assert len(counts) == 120
     assert Counter(counts.values()) == {2: 90, 3: 30}
-    assert {seed for _, _, seed in roster} == set(seeds("training", 3))
+    current = {seed for _, _, seed in roster}
+    future = {seed for _, _, seed in training_roster(store.submit(spec), spec)}
+    assert len(current) == 3
+    assert all(seed.startswith("T") for seed in current | future)
+    assert current.isdisjoint(future)

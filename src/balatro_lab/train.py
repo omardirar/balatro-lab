@@ -1,6 +1,7 @@
 """Host-controlled inputs and publication. Deserialization and fitting run in the sandbox."""
 
 import base64
+import hashlib
 import io
 import json
 import math
@@ -108,7 +109,13 @@ def training_roster(job, spec):
         width = row["ci95"][1] - row["ci95"][0]
         return (1, strength - width, cell)
 
-    seedset = seeds("training", 3)
+    seedset = [
+        "T"
+        + hashlib.sha256(f"universal-selfplay-v1/{job}/{i}".encode())
+        .hexdigest()[:7]
+        .upper()
+        for i in range(3)
+    ]
     games = [(deck, stake, seed) for deck, stake in cells for seed in seedset[:2]]
     games.extend(
         (deck, stake, seedset[2]) for deck, stake in sorted(cells, key=priority)[:30]
