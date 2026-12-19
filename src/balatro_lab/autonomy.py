@@ -173,17 +173,19 @@ def pick(previous):
         recent = []
         for row in records.completed(conn, development_only=True):
             key = (row["objective"], row["deck"], row["stake"])
-            measured.setdefault(
-                key,
-                [
-                    row[k]
-                    for k in ("job", "n", "wins", "mean_ante", "ci95", "regression")
-                ],
-            )
-            measured[key][3] = round(measured[key][3], 3)
-            measured[key][4] = [round(x, 3) for x in measured[key][4]]
-            if len(recent) < 12:
-                recent.append([*key, *measured[key]])
+            sample = {
+                "job": row["job"],
+                "games": row["n"],
+                "wins": row["wins"],
+                "ante": round(row["mean_ante"], 3),
+                "ci": [round(x, 3) for x in row["ci95"]],
+                "reg": row["regression"],
+            }
+            measured.setdefault(key, sample)
+            if len(recent) < 8:
+                recent.append(
+                    {"objective": key[0], "deck": key[1], "stake": key[2], **sample}
+                )
         models = [
             [r["job"], json.loads(r["payload"])["objective"]]
             for r in conn.execute(
@@ -214,7 +216,9 @@ deck/stake-conditioned tactical reranker. Compare can propose typed tactical and
 Choose replicate and supply an evidence_job to retest its exact pair with fresh development seeds.
 An optional development evidence_job gives the next stage its measured results and bounded action tapes.
 The previous plan may have failed. Change direction, investigate gaps or replicate as the evidence warrants.
-Coverage has stakes 1 to 8 in order. Each cell is [job, n, wins, mean ante, Wilson interval, regression].
+If recent variants have zero wins, consider an evidence-led change to the underlying decision before another weight sweep.
+Coverage has stakes 1 to 8 in order. Job is an identifier, games is the sample size, wins is the win count,
+ante is mean terminal ante, ci is the 95% Wilson win interval, and reg flags a measured regression.
 Null means unmeasured. Gold objective means standard ante-8 wins at the selected stake.
 Coverage: {json.dumps(coverage, separators=(",", ":"), default=str)}
 Mechanics: {json.dumps(guide)}
