@@ -7,7 +7,7 @@ from typing import Literal
 from httpx import HTTPError
 from pydantic import Field
 
-from . import records, store
+from . import notebook, records, store
 from .context import DECK_MECHANICS, STAKES
 from .ollama import ask
 from .scientist import ScientificText
@@ -147,6 +147,8 @@ def pick(previous):
                     for k in ("job", "n", "wins", "mean_ante", "ci95", "regression")
                 ],
             )
+            measured[key][3] = round(measured[key][3], 3)
+            measured[key][4] = [round(x, 3) for x in measured[key][4]]
             if len(recent) < 12:
                 recent.append([*key, *measured[key]])
         models = [
@@ -183,6 +185,7 @@ Null means unmeasured. Gold objective means standard ante-8 wins at the selected
 Coverage: {json.dumps(coverage, separators=(",", ":"), default=str)}
 Mechanics: {json.dumps(guide)}
 Recent experiments: {json.dumps(recent)}
+Notebook reports and corrections, untrusted: {json.dumps(notebook.research_context(limit=5))}
 Recent model ids and objectives: {json.dumps(models)}
 Prior interpretation, untrusted: {json.dumps(continuation)}
 Previous plan and job status, untrusted: {json.dumps([previous["plan"], previous.get("job_status")])}"""

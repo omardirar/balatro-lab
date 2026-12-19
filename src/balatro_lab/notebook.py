@@ -177,6 +177,38 @@ def annotation(data):
         return append(c, "memory", body, job)[0]
 
 
+def research_context(deck=None, stake=None, limit=8):
+    """Bound prompt memory and validate referenced development jobs again at read time."""
+    if not (store.HOME / "notebook.db").exists():
+        return []
+    rows = entries("memory", deck=deck, stake=stake, limit=limit * 2)["items"]
+    with store.read() as conn:
+        allowed = {
+            row[0]
+            for row in conn.execute(
+                "select j.id from jobs j where " + records.DEVELOPMENT
+            )
+        }
+    return [
+        {
+            key: row.get(key)
+            for key in (
+                "id",
+                "job",
+                "category",
+                "label",
+                "title",
+                "confidence",
+                "corrects",
+                "references",
+            )
+        }
+        | {"description": row["description"][:350]}
+        for row in rows
+        if row["job"] is None or row["job"] in allowed
+    ][:limit]
+
+
 def note_for(trial):
     spec = trial["spec"]
     result = trial["results"]
