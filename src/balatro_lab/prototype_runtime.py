@@ -3,6 +3,7 @@
 import base64
 import ctypes as ct
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -50,7 +51,17 @@ def lua(code):
             raise ValueError("expected integer")
         return int(result)
 
-    return {"decide": decide}
+    def value(*args):
+        run("return value(" + ",".join(map(literal, args)) + ")", 1)
+        if lib.lua_type(state, -1) != 3:
+            raise ValueError("expected numeric value")
+        result = lib.lua_tonumber(state, -1)
+        lib.lua_settop(state, 0)
+        if not math.isfinite(result) or abs(result) > 1_000_000:
+            raise ValueError("value estimate is outside bounds")
+        return result
+
+    return {"decide": decide, "value": value}
 
 
 def serve():

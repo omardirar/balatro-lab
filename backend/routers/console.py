@@ -10,7 +10,16 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from balatro_lab import conversation, health, live, notebook, ollama, records, store
+from balatro_lab import (
+    conversation,
+    health,
+    live,
+    notebook,
+    ollama,
+    portfolio,
+    records,
+    store,
+)
 
 router = APIRouter()
 
@@ -70,7 +79,7 @@ def programme(
 ):
     from balatro_lab import library
 
-    return library.programme(limit, before) | {
+    return library.programme(limit, before) | {"portfolio": portfolio.snapshot()} | {
         "matches": library.search(q, 10) if q else []
     }
 

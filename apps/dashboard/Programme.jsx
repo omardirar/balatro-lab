@@ -11,8 +11,65 @@ export function Programme({ live }) {
     { q: query, limit: 5 },
     live.revision + ":" + live.state?.experiment?.kind,
   );
+  const allocation = page.data?.portfolio;
   return (
     <Panel icon={Microscope} title="Technical programme">
+      {live.state?.plan && (
+        <details open>
+          <summary>
+            {live.state.mode === "running" ? "Active direction" : "Last direction"}
+            {" · "}
+            {title(live.state.plan.family || "strategy")} · {live.state.plan.stage}
+            {" · "}{live.state.plan.subtrack}
+          </summary>
+          <strong>{live.state.plan.question}</strong>
+          <p>{live.state.plan.hypothesis}</p>
+          <p className="muted">{live.state.plan.prior_difference}</p>
+          {live.state.experiment && (
+            <p>
+              Job #{live.state.experiment.job} · {title(live.state.experiment.kind)}
+              {live.state.experiment.progress != null
+                ? ` · ${fmt(live.state.experiment.progress * 100, 0)}%`
+                : ""}
+            </p>
+          )}
+        </details>
+      )}
+      {allocation && (
+        <details>
+          <summary>
+            Adaptive allocation · suggested next: {title(allocation.recommended)}
+          </summary>
+          <p className="muted">
+            Development evidence only · {allocation.history_count} proposals ·
+            shares are exploration priorities, not performance estimates.
+          </p>
+          {Object.entries(allocation.families)
+            .sort((a, b) => b[1].share - a[1].share)
+            .map(([family, item]) => (
+              <div key={family}>
+                <div className="row">
+                  <strong>{title(family)}</strong>
+                  <span>{fmt(item.share * 100, 1)}%</span>
+                </div>
+                <progress max="1" value={item.share} aria-label={`${family} allocation`} />
+                <p className="muted">
+                  {item.planned} planned · {item.completed} completed ·
+                  {" "}{item.measured_positive} promising · {item.measured_regression} regressions ·
+                  {" "}{item.uncertain} uncertain · {item.failed} failed
+                </p>
+              </div>
+            ))}
+          <strong>Recent hypotheses</strong>
+          {allocation.recent?.slice(0, 8).map((item) => (
+            <p key={item.job}>
+              <Link job={item.job}>#{item.job}</Link> · {title(item.family)} · {title(item.status)}
+              <br />
+              {item.question}
+            </p>
+          ))}
+        </details>
+      )}
       <form
         className="row"
         onSubmit={(e) => {
@@ -93,8 +150,10 @@ export function Study({ data: s }) {
     <>
       <Facts
         items={{
+          Configuration: `${title(s.spec?.deck)} · ${title(s.spec?.objective)} · stake ${s.spec?.stake}`,
           Track: d?.track,
           Protocol: title(d?.protocol),
+          Algorithm: title(d?.algorithm),
           Language: title(d?.language),
           Workspace: p?.workspace,
           Dependency: s.dependency
@@ -116,6 +175,24 @@ export function Study({ data: s }) {
           <pre>{p?.baseline}</pre>
         </details>
       )}
+      {s.direction && (
+        <details>
+          <summary>Pre-registered research proposal</summary>
+          <p><strong>Hypothesis</strong> · {s.direction.hypothesis}</p>
+          <p><strong>Baseline</strong> · {s.direction.baseline}</p>
+          <p><strong>Alternatives</strong> · {s.direction.alternatives?.join("; ")}</p>
+          <p><strong>Minimal prototype</strong> · {s.direction.prototype}</p>
+          <p><strong>Evaluation</strong> · {s.direction.evaluation}</p>
+          <p><strong>Success / failure</strong> · {s.direction.success_criteria} / {s.direction.failure_criteria}</p>
+          <p><strong>Resource budget</strong> · {s.direction.resource_budget}</p>
+          <p><strong>Expected improvement</strong> · {s.direction.expected_improvement}</p>
+          <p><strong>Expected information</strong> · {s.direction.expected_information_gain}</p>
+          <p><strong>Prior difference</strong> · {s.direction.prior_difference}</p>
+          {s.direction.references?.length > 0 && (
+            <p><strong>References</strong> · {s.direction.references.join("; ")}</p>
+          )}
+        </details>
+      )}
       {r && (
         <>
           <strong>Host measurements</strong>
@@ -134,6 +211,47 @@ export function Study({ data: s }) {
                 }}
               />
             )
+          )}
+          {r.metric && (
+            <Facts
+              items={{
+                Metric: r.metric,
+                Pairs: r.candidate?.n,
+                "Baseline wins": `${r.baseline?.wins}/${r.baseline?.n}`,
+                "Candidate wins": `${r.candidate?.wins}/${r.candidate?.n}`,
+                "Mean ante (baseline / candidate)": `${fmt(r.baseline?.mean_ante, 2)} / ${fmt(r.candidate?.mean_ante, 2)}`,
+                "Mean score (baseline / candidate)": `${fmt(r.baseline?.mean_score, 0)} / ${fmt(r.candidate?.mean_score, 0)}`,
+                "Baseline 95% CI": r.baseline?.ci95?.map((x) => fmt(x * 100, 1)).join("–") + "%",
+                "Candidate 95% CI": r.candidate?.ci95?.map((x) => fmt(x * 100, 1)).join("–") + "%",
+                "Paired delta": r.metric === "won" ? `${fmt(r.delta * 100, 1)} pp` : fmt(r.delta, 2),
+                "Paired 95% CI": r.delta_ci95
+                  ? r.delta_ci95
+                      .map((x) => r.metric === "won" ? `${fmt(x * 100, 1)}%` : fmt(x, 2))
+                      .join("–")
+                  : "Unavailable: zero observed paired variance",
+                "Paired better / worse": `${r.better}/${r.worse}`,
+                "Paired sign p": fmt(r.sign_p, 4),
+                "Adjusted p": fmt(r.multiplicity?.adjusted_p, 4),
+                "Family tests": r.multiplicity?.comparisons,
+                "Changed traces": r.different_traces,
+              }}
+            />
+          )}
+          {r.search && (
+            <Facts
+              items={{
+                Algorithm: title(r.search.algorithm),
+                "Search decisions": r.search.decisions,
+                "Search simulations / samples": r.search.simulations,
+                "Generated state transitions": r.search.nodes,
+                "Nodes per decision": fmt(r.search.nodes_per_decision, 1),
+                "Leaf value evaluations": r.search.leaf_evaluations,
+                "Value evaluations per decision": fmt(r.search.leaf_evaluations_per_decision, 1),
+                "Cached value evaluations": r.search.value_cache_hits,
+                "Decisions per second": fmt(r.search.decisions_per_second, 1),
+                "Search seconds": fmt(r.search.seconds, 2),
+              }}
+            />
           )}
           <p>
             {s.review_request?.status ||

@@ -52,6 +52,7 @@ def sync():
                 "SCIENTIST.md",
                 "RESEARCH_CHARTER.md",
                 "RESEARCH_PLATFORM.md",
+                "RESEARCH_PORTFOLIO.md",
             ):
                 continue
             body = path.read_text()

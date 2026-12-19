@@ -86,6 +86,10 @@ try {
     ]) {
       await page.getByRole("link", { name: tab, exact: true }).click();
       await page.getByRole("heading", { name: tab, exact: true }).waitFor();
+      if (tab === "Scientist") {
+        await page.getByText(/Adaptive allocation/).click();
+        await page.getByText(/shares are exploration priorities/).waitFor();
+      }
       if (tab === "Experiments") {
         await page.locator(".entry").first().click();
         await page.getByText("Baseline", { exact: true }).first().waitFor();

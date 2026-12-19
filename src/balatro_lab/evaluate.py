@@ -34,6 +34,19 @@ def seeds(split, n):
     ]
 
 
+def replication_seeds(job, n):
+    """Fresh paired development seeds, isolated by replication job id."""
+    if type(job) is not int or job < 1 or type(n) is not int or not 1 <= n <= 128:
+        raise ValueError("Invalid replication seed request")
+    return [
+        "R"
+        + hashlib.sha256(f"{PROTOCOL}/replication/{job}/{i}".encode())
+        .hexdigest()[:7]
+        .upper()
+        for i in range(n)
+    ]
+
+
 def qualification():
     digest = hashlib.sha256((ROOT / "scripts/qualify.py").read_bytes()).hexdigest()
     for path in sorted(HOME.glob("qualified-*.json"), reverse=True):
@@ -74,6 +87,8 @@ def play(args, tape=None, *, policy=None):
                 arena.observe(), program, spec.objective, not swapped, net, examples
             )
         )
+        if policy is not None and arena.game.check(act) is not None:
+            raise ValueError("Policy selected an action illegal in the trusted live state")
         swapped = isinstance(act, SwapJokersRight)
         ante = arena.game.ante
         arena.step(act)
@@ -229,9 +244,55 @@ def compare(base, trial, objective):
     down = sum(x < 0 for x in d)
     n = up + down
     p = min(1, 2 * sum(math.comb(n, i) for i in range(min(up, down) + 1)) / 2**n)
+    spread = statistics.stdev(d) if len(d) > 1 else 0.0
+    delta = statistics.mean(d)
+    if spread == 0:
+        delta_ci = None
+        interval_method = "unavailable: zero observed paired variance"
+    else:
+        # Conservative two-sided t critical values for small paired samples.
+        # Above 30 degrees of freedom, 2.042 remains slightly wider than exact.
+        critical = (
+            12.706,
+            4.303,
+            3.182,
+            2.776,
+            2.571,
+            2.447,
+            2.365,
+            2.306,
+            2.262,
+            2.228,
+            2.201,
+            2.179,
+            2.160,
+            2.145,
+            2.131,
+            2.120,
+            2.110,
+            2.101,
+            2.093,
+            2.086,
+            2.080,
+            2.074,
+            2.069,
+            2.064,
+            2.060,
+            2.056,
+            2.052,
+            2.048,
+            2.045,
+            2.042,
+        )
+        tcrit = critical[min(max(1, len(d) - 1), len(critical)) - 1]
+        half = tcrit * spread / math.sqrt(len(d))
+        delta_ci = [delta - half, delta + half]
+        interval_method = "paired t interval"
     return {
         "metric": metric,
-        "delta": statistics.mean(d),
+        "delta": delta,
+        "delta_ci95": delta_ci,
+        "delta_interval_method": interval_method,
         "better": up,
         "worse": down,
         "sign_p": p,
@@ -293,17 +354,7 @@ def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication
         raise ValueError("Final protocol requires 128 games at stake 8")
     if replication is not None and split != "development":
         raise ValueError("Replication requires development")
-    seedset = (
-        [
-            "R"
-            + hashlib.sha256(f"{PROTOCOL}/replication/{job}/{i}".encode())
-            .hexdigest()[:7]
-            .upper()
-            for i in range(spec.games)
-        ]
-        if replication
-        else seeds(split, spec.games)
-    )
+    seedset = replication_seeds(job, spec.games) if replication else seeds(split, spec.games)
     record_once(
         job,
         "protocol",
@@ -348,6 +399,10 @@ def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication
         previous["baseline", seed]["actions"] != previous["candidate", seed]["actions"]
         for seed in seedset
     )
+    if split == "development":
+        from .portfolio import adjust_comparison
+
+        results = adjust_comparison(job, results)
     if replication:
         results["local_retain"] = results["retain"]
         results["retain"] = False

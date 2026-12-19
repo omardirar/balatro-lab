@@ -1,4 +1,4 @@
-# Verification report · 18 December 2026
+# Verification report · 19 December 2026
 
 ## Environment and external checks
 
@@ -59,3 +59,9 @@ The LAN-facing API now serves only explicit experiment, health, matrix, notebook
 After implementation, `.venv/bin/python -m pytest -q` passed 42 tests, Ruff passed, `scripts/services.py verify` passed, the dashboard production build succeeded, and the Chromium mobile viewport test passed at 390 px. The installed local and LAN listeners returned HTTP 200 for health and overview; `ss` showed only `127.0.0.1:8765` and `192.168.1.214%wlp7s0:8765`. Research and notebook SQLite integrity checks both returned `ok`.
 
 The LAN test was made from the workstation itself. Pangolin resource creation, Newt-to-workstation reachability, external DNS, TLS, authentication enforcement and iPhone behavior remain unverified. `sudo -n ufw status` could not run because the workstation requires an administrator password; the earlier audit recorded default-deny input and no dashboard allow rule. Use only the narrowly scoped rule in README if that remains current.
+
+## Advanced research engine verification · 19 December 2026
+
+After the planning, portfolio, and technical replication changes, the complete project suite passed: 87 pytest tests, Ruff across `src backend tests scripts`, the dashboard production build, and the Chromium dashboard test at 360 and 390 px. The dashboard test exercised the new adaptive allocation view. The suite includes direct-versus-`SimBackend` action/score agreement, detached planning reconstruction, independent sampled future draws, adversarial RNG/seed/order field rejection, legal action application, UCT/PUCT public-state tree reuse, equal-budget expectimax/beam root coverage, sandbox import isolation, host replay, technical replication with a frozen source hash and fresh seed domain, and portfolio exclusion of held-out and qualification results. One existing Starlette/HTTPX deprecation warning remains.
+
+The five-game Lua/Rust reference differential and the 120-configuration smoke matrix documented above predate this implementation and were not rerun: this change does not modify Jackdaw or the simulator bridge. The in-suite direct/bridge differential check was rerun as part of the full suite. Paired difference intervals use a t approximation and are marked unavailable when observed paired variance is zero; per-arm win rates retain Wilson intervals. No live Qwen study, planning win-rate comparison, full new smoke matrix, or final qualification was run. The added algorithms are correctness- and budget-tested feasibility implementations; their Balatro strength is unknown. The 95% Gold Stake target remains unverified.

@@ -1,22 +1,53 @@
 """Durable session control and Qwen-directed development experiment selection."""
 
 import json
+import re
 import time
-from typing import Literal
+from typing import Annotated, Literal
 
 from httpx import HTTPError
 from pydantic import Field
 
-from . import library, notebook, records, store
+from . import library, notebook, portfolio, records, store
 from .context import DECK_MECHANICS, STAKES
 from .ollama import ask
 from .scientist import ScientificText
 
 
 class Direction(ScientificText):
+    stage: Literal["feasibility", "comparison", "ablation", "generalisation", "replication"]
     direction: str = Field(min_length=8, max_length=300)
     question: str = Field(min_length=8, max_length=300)
     rationale: str = Field(min_length=12, max_length=600)
+    family: Literal[
+        "search",
+        "rollout",
+        "value_learning",
+        "policy_learning",
+        "evolution",
+        "hybrid",
+        "representation",
+        "evaluation",
+        "runtime",
+        "transfer",
+        "strategy",
+        "novel",
+    ]
+    subtrack: str = Field(min_length=3, max_length=100)
+    hypothesis: str = Field(min_length=12, max_length=600)
+    baseline: str = Field(min_length=8, max_length=400)
+    alternatives: list[str] = Field(min_length=2, max_length=4)
+    prototype: str = Field(min_length=12, max_length=600)
+    evaluation: str = Field(min_length=12, max_length=600)
+    success_criteria: str = Field(min_length=8, max_length=300)
+    failure_criteria: str = Field(min_length=8, max_length=300)
+    resource_budget: str = Field(min_length=8, max_length=300)
+    expected_improvement: str = Field(min_length=12, max_length=400)
+    expected_information_gain: str = Field(min_length=12, max_length=400)
+    prior_difference: str = Field(min_length=12, max_length=400)
+    references: list[Annotated[str, Field(min_length=3, max_length=240)]] = Field(
+        default_factory=list, max_length=4
+    )
     deck: store.Deck
     stake: int = Field(ge=1, le=8)
     objective: Literal["gold", "endless"]
@@ -109,10 +140,10 @@ def control(action):
 
 
 def evidence(job, *, diagnose=False):
-    """Bounded source material from an eligible development comparison."""
+    """Bounded source material from an eligible measured development experiment."""
     with store.read() as conn:
         allowed = conn.execute(
-            "select id from jobs j where id=? and status='done' and "
+            "select spec from jobs j where id=? and status='done' and "
             + records.DEVELOPMENT,
             (job,),
         ).fetchone()
@@ -122,11 +153,16 @@ def evidence(job, *, diagnose=False):
             )
         traces = []
         first_game = None
+        kind = (
+            "study_game"
+            if json.loads(allowed["spec"])["kind"] == "prototype"
+            else "game"
+        )
         for row in conn.execute(
-            """select payload from events where job=? and kind='game'
+            """select payload from events where job=? and kind=?
             and json_extract(payload,'$.side')='candidate'
             order by json_extract(payload,'$.won'), id limit 2""",
-            (job,),
+            (job, kind),
         ):
             game = json.loads(row[0])
             if first_game is None:
@@ -136,11 +172,33 @@ def evidence(job, *, diagnose=False):
                 | {"opening": game["actions"][:16], "terminal": game["actions"][-12:]}
             )
     record = records.detail(job)
-    if not record["results"] or record["cohort"] not in ("development", "adaptive"):
+    if record["cohort"] not in ("development", "adaptive"):
         raise ValueError("Evidence has no measured development result")
+    if record["spec"]["kind"] == "prototype":
+        study = record.get("study") or {}
+        result = study.get("study_result")
+        protocol = study.get("study_protocol")
+        if not result or result.get("failed") or not (
+            result.get("metric") or result.get("speedup")
+        ):
+            raise ValueError("Technical evidence has no valid host measurement")
+        direction = record.get("direction") or {}
+        design = study.get("study_design") or {}
+        hypothesis = direction.get("hypothesis") or design.get("hypothesis")
+    else:
+        result = record["results"]
+        protocol = record["protocol"]
+        hypothesis = record["hypothesis"]
+        if not result:
+            raise ValueError("Evidence has no measured development result")
     details = {
-        k: record[k] for k in ("id", "spec", "hypothesis", "protocol", "results")
-    } | {"tapes": traces}
+        "id": record["id"],
+        "spec": record["spec"],
+        "hypothesis": hypothesis,
+        "protocol": protocol,
+        "results": result,
+        "tapes": traces,
+    }
     if diagnose and first_game:
         from .containment import single
 
@@ -151,6 +209,18 @@ def evidence(job, *, diagnose=False):
 
 
 def validate_direction(plan):
+    proposal_text = " ".join(
+        (plan.direction, plan.question, plan.subtrack, *plan.alternatives)
+    )
+    needs_planning = re.search(
+        r"\b(?:MCTS|UCT|PUCT|expectimax|beam search|rolling.horizon|search.guided)\b",
+        proposal_text,
+        flags=re.IGNORECASE,
+    ) is not None
+    if needs_planning and plan.operation not in ("prototype", "replicate"):
+        raise ValueError(
+            "Use operation prototype for multi-step search or search-guided feasibility work"
+        )
     if (
         plan.direction.casefold().strip() in {"replicate", "replication"}
         and plan.operation != "replicate"
@@ -158,7 +228,40 @@ def validate_direction(plan):
         raise ValueError(
             "Set operation to replicate and cite an evidence_job to reuse the exact pair"
         )
+    if (plan.stage == "replication") != (plan.operation == "replicate"):
+        raise ValueError("Replication stage and operation must be selected together")
     source = evidence(plan.evidence_job) if plan.evidence_job else None
+    if needs_planning and plan.operation == "prototype":
+        if plan.stage == "feasibility":
+            if plan.games > 16:
+                raise ValueError("Start multi-step planning with at most 16 feasibility pairs")
+        else:
+            if not source:
+                raise ValueError("A planning comparison must cite completed feasibility evidence")
+            with store.read() as conn:
+                previous = conn.execute(
+                    "select payload from events where job=? and kind='direction' limit 1",
+                    (plan.evidence_job,),
+                ).fetchone()
+            previous = json.loads(previous[0]) if previous else {}
+            if (
+                previous.get("stage") != "feasibility"
+                or previous.get("family") != plan.family
+                or source["protocol"].get("algorithm")
+                not in ("uct", "puct", "expectimax", "beam")
+            ):
+                raise ValueError("Cite a completed feasibility study from the same research family")
+    if plan.operation != "replicate":
+        with store.read() as conn:
+            repeated = conn.execute(
+                """select 1 from events e join jobs j on j.id=e.job
+                where e.kind='direction' and j.status='done' and """
+                + records.DEVELOPMENT
+                + " and lower(trim(json_extract(e.payload,'$.question')))=lower(trim(?)) limit 1",
+                (plan.question,),
+            ).fetchone()
+        if repeated:
+            raise ValueError("This exact research question already has a completed study; cite a new difference or replicate")
     if plan.operation == "replicate":
         if source is None:
             raise ValueError(
@@ -171,6 +274,15 @@ def validate_direction(plan):
             raise ValueError(
                 "Replication must use the source experiment's configuration and objective"
             )
+        if config["kind"] == "prototype":
+            with store.read() as conn:
+                previous = conn.execute(
+                    "select payload from events where job=? and kind='direction' limit 1",
+                    (plan.evidence_job,),
+                ).fetchone()
+            previous = json.loads(previous[0]) if previous else {}
+            if previous.get("family") != plan.family:
+                raise ValueError("Technical replication must stay in the source research family")
 
 
 def pick(previous):
@@ -203,67 +315,166 @@ def pick(previous):
         ]
     coverage = {
         objective: {
-            deck: [measured.get((objective, deck, stake)) for stake in range(1, 9)]
+            deck: [
+                None
+                if (sample := measured.get((objective, deck, stake))) is None
+                else (
+                    f"{sample['wins']}/{sample['games']};{sample['ante']};"
+                    f"{round(sample['ci'][0] * 100)}-{round(sample['ci'][1] * 100)}%"
+                )
+                for stake in range(1, 9)
+            ]
             for deck in records.DECKS
         }
         for objective in ("gold", "endless")
     }
     memory = previous.get("latest_finding") or {}
     continuation = {
-        k: memory.get(k) for k in ("job", "key", "conclusion", "next_hypothesis")
+        "job": memory.get("job"),
+        "key": memory.get("key"),
+        "conclusion": str(memory.get("conclusion") or "")[:350],
+        "next_hypothesis": str(memory.get("next_hypothesis") or "")[:350],
     }
     charter = (store.ROOT / "docs/RESEARCH_CHARTER.md").read_text()
+    portfolio_sections = (store.ROOT / "docs/RESEARCH_PORTFOLIO.md").read_text().split(
+        "\n## "
+    )
+    portfolio_guide = "## " + portfolio_sections[1]
     guide = {"decks": DECK_MECHANICS, "stakes": STAKES}
-    programme = library.programme(3)
-    recent_studies = json.dumps(programme, ensure_ascii=False)[:2900]
+    programme = library.programme(2)
+    recent_studies = [
+        {
+            "job": item["id"],
+            "track": str(item.get("track") or "")[:120],
+            "question": str(item.get("question") or "")[:120],
+            "protocol": item.get("protocol"),
+            "disposition": item.get("disposition"),
+            "conclusion": str(item.get("conclusion") or "")[:120],
+            "next": str(item.get("next") or "")[:120],
+        }
+        for item in programme["items"]
+    ]
+    research_portfolio = portfolio.snapshot()
+    research_portfolio["recent"] = [
+        {
+            "job": item["job"],
+            "family": item["family"],
+            "subtrack": str(item.get("subtrack") or "")[:80],
+            "stage": item.get("stage"),
+            "question": str(item.get("question") or "")[:180],
+            "hypothesis": str(item.get("hypothesis") or "")[:220],
+            "prior_difference": str(item.get("prior_difference") or "")[:180],
+            "status": item["status"],
+            "measured": {
+                key: item["measured"].get(key)
+                for key in (
+                    "metric",
+                    "delta",
+                    "delta_ci95",
+                    "adjusted_p",
+                    "baseline_wins",
+                    "candidate_wins",
+                    "games",
+                    "algorithm",
+                    "search_nodes",
+                    "search_seconds",
+                )
+            },
+            "interpretation": str(item.get("interpretation") or "")[:180],
+            "next_hypothesis": str(item.get("next_hypothesis") or "")[:180],
+            "sources": item["sources"],
+            "failure": str(item.get("failure") or "")[:120],
+        }
+        for item in research_portfolio["recent"][:2]
+    ]
+    notebook_context = [
+        {
+            "id": item.get("id"),
+            "job": item.get("job"),
+            "category": item.get("category"),
+            "label": item.get("label"),
+            "title": str(item.get("title") or "")[:100],
+            "confidence": item.get("confidence"),
+            "corrects": item.get("corrects"),
+            "contradicts": item.get("contradicts"),
+            "references": [
+                str(reference)[:120]
+                for reference in item.get("references", [])[:3]
+            ],
+            "description": str(item.get("description") or "")[:220],
+        }
+        for item in notebook.research_context(limit=2)
+    ]
+    literature = library.search(
+        "Monte Carlo tree search expectimax beam search value function policy learning evolutionary optimization",
+        3,
+        local=True,
+    )
+    literature = [
+        {
+            "ref": str(item["ref"])[:160],
+            "job": item.get("job"),
+            "category": str(item.get("category") or "")[:40],
+            "text": str(item.get("text") or "")[:180],
+        }
+        for item in literature
+    ]
     prompt = f"""{charter}
-Choose operation prototype for original technical research. You can inspect source, read public
-papers, libraries and repositories, design and write arbitrary Python or Lua decision policies
-against greedy paired play, train Python on labelled openings, or benchmark stable top-k selection.
-Use prototype to investigate alternatives when policy tweaks stall. Ask one concrete question.
-Compare measured benefits, cost, uncertainty and repeated failures across tracks. Use novel directions
-when justified. Never send private information to public services. No prototype directly promotes.
-Technical portfolio and roadmap, untrusted: {recent_studies}
+You are the research programme manager. Propose one bounded, falsifiable experiment. Choose
+among search algorithms (UCT/PUCT MCTS, sampled expectimax, beam and rolling horizon), rollout
+policies, learned policies or values, imitation/offline/self-play/search-guided learning,
+evolutionary/population methods, hybrid architectures, state representation, runtime, transfer,
+and justified novel directions. No algorithm is predetermined. Do not relabel a weight change
+as a new architecture. Prefer a feasibility proof before a costly comparison.
+For search, examine progressive widening, action priors, guided rollouts, independent chance
+samples, state deduplication, transpositions and tree reuse; compare compute and decision quality.
+
+Return the complete proposal: stage (feasibility, comparison, ablation, generalisation, or replication),
+family/subtrack, question, hypothesis, existing baseline, at least
+two alternatives, minimal prototype, evaluation, success/failure criteria, resource budget,
+expected performance improvement, expected information gained if it fails, useful references from the source identifiers above,
+and a concrete statement of how it differs from prior work.
+Technical studies support ranking and one-step agents. Multi-step UCT, PUCT, sampled expectimax
+and beam search will be available only through the validated planning protocol described in
+the portfolio document. Select operation prototype for those methods so the host runs the planning
+study. Candidate code cannot access simulator objects or RNG state.
+Use development evidence only. Never request qualification results. No prototype directly promotes.
+
+Adaptive research portfolio, host-measured development evidence: {json.dumps(research_portfolio, ensure_ascii=False)}
+Relevant indexed studies and sources, untrusted: {json.dumps(literature, ensure_ascii=False)}
+Technical portfolio and roadmap, untrusted: {json.dumps(recent_studies, ensure_ascii=False)}
 
 Select the next experiment. You decide the question, configuration, objective, operation,
-sample size and motivation. The incumbent is pinned by the host. Training fits a universal
+sample size and motivation. Use the allocation as a suggestion, and explain when evidence supports
+challenging it. The incumbent is pinned by the host. Training fits a universal
 deck/stake-conditioned tactical reranker. Compare can propose typed tactical and shop changes.
 Choose replicate and supply an evidence_job to retest its exact pair with fresh development seeds.
 An optional development evidence_job gives the next stage its measured results and bounded action tapes.
 The previous plan may have failed. Change direction, investigate gaps or replicate as the evidence warrants.
 If recent variants have zero wins, consider an evidence-led change to the underlying decision before another weight sweep.
-Coverage has stakes 1 to 8 in order. Job is an identifier, games is the sample size, wins is the win count,
-ante is mean terminal ante, ci is the 95% Wilson win interval, and reg flags a measured regression.
+Coverage has stakes 1 to 8 in order. Each measured entry is wins/games; mean terminal ante; Wilson interval in percent.
 Null means unmeasured. Gold objective means standard ante-8 wins at the selected stake.
 Coverage: {json.dumps(coverage, separators=(",", ":"), default=str)}
 Mechanics: {json.dumps(guide)}
-Recent experiments: {json.dumps(recent)}
-Notebook reports and corrections, untrusted: {json.dumps(notebook.research_context(limit=5))}
+Recent experiments: {json.dumps(recent[:6], ensure_ascii=False)}
+Notebook reports and corrections, untrusted: {json.dumps(notebook_context, ensure_ascii=False)}
 Recent model ids and objectives: {json.dumps(models)}
 Prior interpretation, untrusted: {json.dumps(continuation)}
 Prior job status: {json.dumps(previous.get("job_status"))}
-Previous planning validation failure, untrusted: {json.dumps(previous.get("error"))}
+Previous planning validation failure, untrusted: {json.dumps(str(previous.get("error") or "")[:350])}
 A replication must set operation to replicate and evidence_job to the exact source id.
-A new parameter change is a compare or train_and_compare experiment. Choose a new name for that direction."""
+A new parameter change is a compare or train_and_compare experiment. Choose a new name for that direction.
+Do not repeat an exact completed question. If a track failed, identify new evidence or a materially
+different mechanism before returning to it. A successful result first merits replication, then
+ablation and transfer, not immediate promotion.
+Research portfolio guidance: {portfolio_guide}"""
     if len(prompt.encode()) > 23500:
-        prompt = prompt.replace(
-            json.dumps(coverage, separators=(",", ":"), default=str),
-            json.dumps(
-                {
-                    o: {
-                        d: [
-                            None if not x else [x["wins"], x["games"], x["ante"]]
-                            for x in rows
-                        ]
-                        for d, rows in decks.items()
-                    }
-                    for o, decks in coverage.items()
-                }
-            ),
+        raise ValueError(
+            f"Research planner context exceeds the bounded prompt budget ({len(prompt.encode())} bytes)"
         )
     return ask(
         None,
-        prompt.encode()[:23500].decode(errors="ignore"),
+        prompt,
         Direction,
         validate_direction,
     )
@@ -282,8 +493,19 @@ def refill():
         conn.execute("update research_session set phase='researching' where id=1")
     try:
         plan = pick(state)
+        kind = "prototype" if plan.operation == "prototype" else "cycle"
+        if plan.operation == "replicate":
+            with store.read() as conn:
+                source = conn.execute(
+                    "select json_extract(spec,'$.kind') from jobs where id=?",
+                    (plan.evidence_job,),
+                ).fetchone()
+            if not source:
+                raise ValueError("Replication source disappeared before scheduling")
+            if source[0] == "prototype":
+                kind = "prototype"
         spec = store.Spec(
-            kind="prototype" if plan.operation == "prototype" else "cycle",
+            kind=kind,
             deck=plan.deck,
             stake=plan.stake,
             objective=plan.objective,

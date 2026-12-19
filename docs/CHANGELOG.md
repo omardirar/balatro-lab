@@ -1,5 +1,12 @@
 # Changelog
 
+## 19 December 2026
+
+* Added a host-only multi-step planning adapter built from public observations and independently sampled futures, with UCT, PUCT, sampled expectimax, bounded beam search, sandboxed rollout/value callbacks, and legal-action verification.
+* Added staged research proposals, development-only adaptive family allocation, prior-work retrieval, within-family alpha spending, paired-delta intervals, and planning cost telemetry in the programme dashboard.
+* Added fresh-seed replication for frozen technical prototypes, including source-hash and search-budget provenance. Replications cannot retain or request integration review.
+* Added information-boundary, budget-fairness, prototype isolation, portfolio, prompt-budget, and replication tests. The new search methods have feasibility coverage only; no strength gain or 95% Gold Stake claim is established.
+
 ## 18 December 2026
 
 * Follow-up: installed the interface-bound LAN gateway, added the bounded dashboard API and responsive operator UI, and added an append-only research notebook with development-only Qwen context. The external Pangolin resource and firewall authentication remain operator steps.

@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import tempfile
 from typing import Annotated, Literal
 
@@ -32,10 +33,21 @@ class Design(Strict):
     failure: Text
     local_query: Text
     reads: list[sources.Request] = Field(min_length=1, max_length=4)
-    protocol: Literal["ranking", "agent"]
+    protocol: Literal["ranking", "agent", "planning"]
     language: Literal["python", "lua"]
     dependency: Literal["none", "sortedcontainers", "more-itertools"]
     train: bool
+    algorithm: Literal["none", "uct", "puct", "expectimax", "beam"] = "none"
+    search_depth: int = Field(default=3, ge=1, le=6)
+    worlds: int = Field(default=4, ge=1, le=16)
+    simulations: int = Field(default=16, ge=1, le=128)
+    beam_width: int = Field(default=8, ge=1, le=32)
+    branching: int = Field(default=4, ge=1, le=16)
+    node_budget: int = Field(default=128, ge=1, le=2048)
+    game_node_budget: int = Field(default=12000, ge=100, le=100000)
+    rollout_steps: int = Field(default=2, ge=0, le=6)
+    widening: float = Field(default=1.5, ge=0.1, le=8)
+    exploration: float = Field(default=2.0, ge=0, le=20)
 
     @model_validator(mode="after")
     def supported(self):
@@ -47,6 +59,19 @@ class Design(Strict):
             raise ValueError("Lua supports standalone agents only")
         if self.train and self.protocol != "agent":
             raise ValueError("Only agents have training data")
+        if self.protocol == "planning":
+            if self.algorithm == "none" or self.train or self.dependency != "none":
+                raise ValueError("Planning needs a host search algorithm and no training or dependency")
+            if self.game_node_budget < self.node_budget:
+                raise ValueError("Per-game budget must cover one decision budget")
+            if self.algorithm in ("uct", "puct") and self.node_budget < self.simulations:
+                raise ValueError("Per-decision budget must cover each search simulation")
+            if self.algorithm in ("expectimax", "beam") and self.node_budget < self.worlds * self.branching:
+                raise ValueError("Per-decision budget must cover sampled root branches")
+            if self.algorithm == "beam" and self.beam_width < self.branching:
+                raise ValueError("Beam width must cover the root branching budget")
+        elif self.algorithm != "none":
+            raise ValueError("Select a search algorithm only for planning studies")
         return self
 
 
@@ -87,6 +112,18 @@ class Conclusion(Strict):
 
 
 SCHEMAS = (Design, Assessment, Implementation, Conclusion)
+
+
+def needs_planning_protocol(plan):
+    text = " ".join(
+        str(plan.get(key, ""))
+        for key in ("direction", "question", "subtrack", "alternatives")
+    )
+    return re.search(
+        r"\b(?:MCTS|UCT|PUCT|expectimax|beam search|rolling.horizon|search.guided)\b",
+        text,
+        flags=re.IGNORECASE,
+    ) is not None
 
 
 def save(path, body):
@@ -159,6 +196,7 @@ def prompt(job, schema, task, data, validate=None):
 def research(job, plan, folder):
     library.sync()
     query = plan["question"]
+    planning_protocol = needs_planning_protocol(plan)
     context = once(
         job,
         "retrieval",
@@ -168,6 +206,32 @@ def research(job, plan, folder):
             "history": library.search(query, 4),
         },
     )
+
+    def validate_design(candidate):
+        if planning_protocol and candidate.protocol != "planning":
+            raise ValueError(
+                "This hypothesis requires the host-owned multi-step planning protocol"
+            )
+        requested = {
+            "uct": "uct",
+            "puct": "puct",
+            "expectimax": "expectimax",
+            "beam search": "beam",
+        }
+        lower = " ".join(
+            str(plan.get(key, ""))
+            for key in ("direction", "question", "subtrack", "alternatives")
+        ).casefold()
+        explicit = {
+            algorithm
+            for phrase, algorithm in requested.items()
+            if re.search(rf"\b{re.escape(phrase)}\b", lower)
+        }
+        if len(explicit) == 1 and candidate.algorithm not in explicit:
+            raise ValueError(
+                "Keep the implementation algorithm aligned with the pre-registered question"
+            )
+
     design = once(
         job,
         "study_design",
@@ -175,15 +239,26 @@ def research(job, plan, folder):
             job,
             Design,
             f"""Design one falsifiable technical experiment. One concise sentence per field.
-Choose ranking (Python stable top eight on real legal preview scores vs full sorted, lower median time with identical indices)
-or agent (Python or Lua agent vs greedy action policy on paired games, wins for gold or ante for endless).
-Python agents may train on separate labelled public opening positions. CPU, 1 GiB, 30 CPU seconds per process.
+Choose ranking (stable top-eight microbenchmark), agent (one-step Python/Lua policy), or planning.
+Planning runs a real host-owned multi-step UCT/PUCT, sampled expectimax, or beam search over
+independent states reconstructed from player views. Your source implements a bounded rollout
+policy and may provide a numeric public-observation leaf value, not a search label. The trusted
+host enumerates legal actions, samples futures, measures nodes and time, and validates the selected
+action. Use small feasibility budgets first. Report
+worlds, depth, simulations, branching, beam width, node budget, and rollout steps separately.
+Planning budgets are bounded to 16 worlds, depth 6, 128 simulations, width 32, branching 16,
+2,048 nodes per decision, and 100,000 nodes per game. Python agents may provide a bounded numeric
+public-observation value function, isolated in the prototype sandbox and checked by the trusted
+host. Existing training creates shared deck/stake-aware tactical rerankers; search-generated
+training and direct policy/value fitting remain future work. CPU-only prototype code, 1 GiB,
+30 CPU seconds per process.
 Choose a local source search and up to four public reads. No private data in keys. Providers and key formats:
 docs site/path.html sites {list(sources.DOCS)} e.g. python/heapq.html or sortedcontainers/sortedlist.html,
 pypi project, crates crate, repositories keywords, github owner/repo, snapshot owner/repo/fullsha to archive a small pinned repository, file owner/repo/fullsha/path, papers keywords, arxiv ID.
 Available reviewed Python pins {sources.PINS}. Other technologies can be researched without installation.
 Follow the requested technical question.""",
             context,
+            validate_design,
         ),
     )
     d = Design.model_validate(design)
@@ -237,11 +312,12 @@ Cover Python 3.12, RTX 4080 suitability, integration effort, risk and how to mea
 
 RANK = """Define select(scores,k) returning list of zero-based indices of top k numbers sorted by descending score, ties by smaller index. Required ordering key is (-score, index) ascending. Return the second field (index) of the first k pairs in that exact order. Handle k=0, empty, negative scores and k>length. select([3,-1,3,3],2) must return [0,2]. No test calls."""
 AGENT = """Define decide(observation,actions,scores,model) returning ONE zero-based integer index of a legal action. actions are [name,...] arrays, scores are parallel numeric low preview scores (0 for non-play). Prefer SelectBlind, CashOut, NextRound, SkipPack to advance outside hands. Avoid looping sorts or swaps. observation contains view and context. Lua arrays start at one, subtract one on return. No test calls."""
+PLANNING = """Define decide(observation,actions,scores,model) returning ONE zero-based integer index and value(observation,model) returning a finite number in [-1000000,1000000]. decide is the rollout policy; value estimates non-terminal search leaves. Both receive detached player-visible observations from independently sampled planning states. actions are [name,...] arrays and scores are trusted low previews (0 for non-play). The host runs UCT, PUCT, sampled expectimax, or beam, enforces budgets, uses exact terminal outcomes, and returns a host-validated legal root action. You do not implement or report search metrics. Do not infer hidden cards, actual seeds or RNG. Lua arrays start at one; subtract one on decide's return. No test calls."""
 
 
 def experiment(job, spec, folder, d, assessment, local, wheel):
     ranking = d.protocol == "ranking"
-    contract = RANK if ranking else AGENT
+    contract = RANK if ranking else PLANNING if d.protocol == "planning" else AGENT
     if d.train:
         contract += " Also define train(rows) returning a small JSON model. rows are {scores:list, best:int} labelled opening hands, best is a zero-based index. Model is loaded in fresh processes."
     baseline = prototypes.SORT if ranking else prototypes.GREEDY
@@ -254,6 +330,24 @@ def experiment(job, spec, folder, d, assessment, local, wheel):
         seed_protocol=evaluate.PROTOCOL,
         workspace=folder.name,
         games=spec.games,
+        algorithm=d.algorithm,
+        planning_budget={
+            key: getattr(d, key)
+            for key in (
+                "search_depth",
+                "worlds",
+                "simulations",
+                "beam_width",
+                "branching",
+                "node_budget",
+                "game_node_budget",
+                "rollout_steps",
+                "widening",
+                "exploration",
+            )
+        }
+        if d.protocol == "planning"
+        else None,
         process_cpu_s=30,
         response_s=4,
         memory_mib=1024,
@@ -325,7 +419,13 @@ def experiment(job, spec, folder, d, assessment, local, wheel):
                 fit = once(job, f"study_model_{number}", train)
                 save(folder / f"model-{number}.json", fit)
                 model = fit["model"]
-            return prototypes.agents(job, spec, implementation, model)
+            return prototypes.agents(
+                job,
+                spec,
+                implementation,
+                model,
+                planning=d.model_dump() if d.protocol == "planning" else None,
+            )
         except (ValueError, RuntimeError, OSError, OverflowError) as exc:
             store.log(job, "trial_error", attempt=number, error=str(exc)[:700])
             errors = store.events(job, "trial_error")
@@ -336,13 +436,86 @@ def experiment(job, spec, folder, d, assessment, local, wheel):
     }
 
 
-def run_study(job, spec):
-    if spec.kind != "prototype":
-        raise ValueError("Development prototypes only")
-    plan = store.events(job, "direction", 1)[0]["payload"]
-    folder = store.HOME / "studies" / f"study-{job}"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    d, assessment, local = research(job, plan, folder)
+def replication(job, spec, plan, folder):
+    """Rerun a completed technical candidate unchanged on fresh paired seeds."""
+    from . import autonomy
+
+    source_job = plan.get("evidence_job")
+    source = autonomy.evidence(source_job)
+    if source["spec"]["kind"] != "prototype":
+        raise ValueError("Technical replication requires a prototype source")
+    if any(source["spec"][key] != getattr(spec, key) for key in ("deck", "stake", "objective")):
+        raise ValueError("Technical replication configuration changed")
+    source_design = store.events(source_job, "study_design", 1)
+    implementation_event = store.events(source_job, "implementation", 1)
+    if not source_design or not implementation_event:
+        raise ValueError("Technical source is missing its frozen design or implementation")
+    d = Design.model_validate(source_design[0]["payload"])
+    impl = implementation_event[0]["payload"]
+    implementation = {
+        "source": impl["source"],
+        "language": d.language,
+        "wheel": None,
+    }
+    implementation_sha = sha(impl["source"].encode())
+    measured_sha = source["results"].get("implementation_sha256")
+    if measured_sha and measured_sha != implementation_sha:
+        raise ValueError("Source implementation does not match the measured candidate")
+    model = None
+    if d.train:
+        fit = store.events(source_job, f"study_model_{impl['attempt']}", 1)
+        if not fit or fit[0]["payload"].get("split") != "training":
+            raise ValueError("Technical source is missing its frozen training model")
+        model = fit[0]["payload"]["model"]
+    source_protocol = source["protocol"] or {}
+    assessment = next(
+        (row["payload"] for row in store.events(source_job, "assessment", 1)),
+        {},
+    )
+    local = {"reused_source_job": source_job}
+    seeds = evaluate.replication_seeds(job, spec.games)
+    store.record_once(
+        job,
+        "study_protocol",
+        baseline=source_protocol.get("baseline"),
+        contract=source_protocol.get("contract"),
+        split="development_replication",
+        seed_protocol=evaluate.PROTOCOL,
+        seed_domain=f"replication/{job}",
+        source_job=source_job,
+        source_implementation_sha256=implementation_sha,
+        source_implementation_attempt=impl["attempt"],
+        source_algorithm=d.algorithm,
+        planning_budget=source_protocol.get("planning_budget"),
+        games=spec.games,
+        process_cpu_s=30,
+        response_s=4,
+        memory_mib=1024,
+    )
+    wheel = install(job, folder, d.dependency)
+    implementation["wheel"] = wheel
+
+    def run():
+        if d.protocol == "ranking":
+            result = prototypes.ranking(spec, implementation, seedset=seeds)
+        else:
+            result = prototypes.agents(
+                job,
+                spec,
+                implementation,
+                model,
+                planning=d.model_dump() if d.protocol == "planning" else None,
+                seedset=seeds,
+            )
+        return result | {
+            "replication": True,
+            "source_job": source_job,
+            "source_implementation_sha256": implementation_sha,
+            "seed_domain": f"replication/{job}",
+            "retain": False,
+            "reviewable": False,
+        }
+
     save(
         folder / "plan.json",
         {
@@ -350,14 +523,49 @@ def run_study(job, spec):
             "design": d.model_dump(),
             "direction": plan,
             "assessment": assessment,
+            "source_job": source_job,
+            "source_implementation_sha256": implementation_sha,
+            "seed_domain": f"replication/{job}",
         },
     )
-    wheel = install(job, folder, d.dependency)
-    result = once(
-        job,
-        "study_result",
-        lambda: experiment(job, spec, folder, d, assessment, local, wheel),
-    )
+    result = once(job, "study_result", run)
+    return d, assessment, local, result
+
+
+def run_study(job, spec):
+    if spec.kind != "prototype":
+        raise ValueError("Development prototypes only")
+    plan = store.events(job, "direction", 1)[0]["payload"]
+    folder = store.HOME / "studies" / f"study-{job}"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if plan.get("operation") == "replicate":
+        d, assessment, local, result = replication(job, spec, plan, folder)
+    else:
+        d, assessment, local = research(job, plan, folder)
+        save(
+            folder / "plan.json",
+            {
+                "spec": spec.model_dump(),
+                "design": d.model_dump(),
+                "direction": plan,
+                "assessment": assessment,
+            },
+        )
+        wheel = install(job, folder, d.dependency)
+
+        def measured_experiment():
+            outcome = experiment(job, spec, folder, d, assessment, local, wheel)
+            if not outcome.get("failed"):
+                successful = store.events(job, "implementation", 1)
+                if successful:
+                    entry = successful[0]["payload"]
+                    outcome |= {
+                        "implementation_sha256": entry["sha256"],
+                        "implementation_attempt": entry["attempt"],
+                    }
+            return outcome
+
+        result = once(job, "study_result", measured_experiment)
     save(folder / "measurements.json", result)
 
     def validate(review):

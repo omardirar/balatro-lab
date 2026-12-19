@@ -76,6 +76,125 @@ def test_request_boundaries_and_dependency_failure(lab, monkeypatch):
     assert not store.events(job, "dependency")
     assert store.events(job, "source_request")
 
+    plan = studies.Design.model_validate(
+        design() | {"protocol": "planning", "algorithm": "uct"}
+    )
+    assert plan.protocol == "planning" and plan.algorithm == "uct"
+    assert studies.needs_planning_protocol(
+        {"question": "Compare sampled expectimax", "alternatives": ["UCT", "beam search"]}
+    )
+    assert not studies.needs_planning_protocol(
+        {"question": "Tune the existing shop utility", "alternatives": ["Reserve cash"]}
+    )
+    for patch in (
+        {"protocol": "planning"},
+        {"protocol": "agent", "algorithm": "beam"},
+        {
+            "protocol": "planning",
+            "algorithm": "beam",
+            "beam_width": 2,
+            "branching": 4,
+        },
+        {"protocol": "planning", "algorithm": "uct", "node_budget": 20, "game_node_budget": 10},
+    ):
+        with pytest.raises(ValueError):
+            studies.Design.model_validate(design() | patch)
+
+
+def test_technical_replication_reuses_frozen_planner_on_fresh_seeds(lab, monkeypatch):
+    from balatro_lab.artifacts import sha
+
+    source_job = store.submit(
+        store.Spec(kind="prototype", games=8, deck="painted", stake=4)
+    )
+    frozen = studies.Design.model_validate(
+        design() | {"protocol": "planning", "algorithm": "uct"}
+    )
+    source_code = "def decide(observation, actions, scores, model):\n    return 0\n\ndef value(observation, model):\n    return 0.0\n"
+    implementation_sha = sha(source_code.encode())
+    store.log(
+        source_job,
+        "direction",
+        stage="feasibility",
+        family="search",
+        hypothesis="UCT rollout selection can finish legal planning decisions.",
+    )
+    store.log(source_job, "study_design", **frozen.model_dump())
+    store.log(
+        source_job,
+        "study_protocol",
+        split="development",
+        algorithm="uct",
+        baseline="greedy",
+        contract="frozen planner contract",
+        planning_budget={"simulations": 8},
+    )
+    store.log(
+        source_job,
+        "implementation",
+        source=source_code,
+        attempt=0,
+        sha256=implementation_sha,
+    )
+    store.log(
+        source_job,
+        "study_result",
+        metric="won",
+        failed=False,
+        reviewable=False,
+        implementation_sha256=implementation_sha,
+        candidate={"wins": 2, "n": 8},
+    )
+    store.log(
+        source_job,
+        "study_game",
+        side="candidate",
+        seed="D0000001",
+        ante=4,
+        won=False,
+        build=[],
+        cash=[],
+        actions=[["SelectBlind"]],
+    )
+    with store.db() as db:
+        db.execute("update jobs set status='done' where id=?", (source_job,))
+
+    replica_job = store.submit(
+        store.Spec(kind="prototype", games=16, deck="painted", stake=4)
+    )
+    spec = store.Spec(kind="prototype", games=16, deck="painted", stake=4)
+    proposal = {
+        "stage": "replication",
+        "family": "search",
+        "operation": "replicate",
+        "evidence_job": source_job,
+        "deck": "painted",
+        "stake": 4,
+        "objective": "gold",
+    }
+    calls = []
+    monkeypatch.setattr(studies, "install", lambda *args: None)
+
+    def run_agents(job, current_spec, implementation, model, **kwargs):
+        calls.append((job, current_spec, implementation, model, kwargs))
+        return {"metric": "won", "retain": True, "reviewable": True}
+
+    monkeypatch.setattr(prototypes, "agents", run_agents)
+    folder = lab / "studies" / f"study-{replica_job}"
+    folder.mkdir(parents=True)
+    _, _, _, result = studies.replication(replica_job, spec, proposal, folder)
+
+    assert calls[0][0] == replica_job
+    assert calls[0][2]["source"] == source_code
+    assert calls[0][4]["planning"] == frozen.model_dump()
+    assert calls[0][4]["seedset"] == studies.evaluate.replication_seeds(replica_job, 16)
+    assert calls[0][4]["seedset"] != studies.evaluate.seeds("development", 16)
+    assert result["source_job"] == source_job
+    assert result["retain"] is False and result["reviewable"] is False
+    protocol = store.events(replica_job, "study_protocol")[0]["payload"]
+    assert protocol["source_implementation_sha256"] == implementation_sha
+    assert protocol["seed_domain"] == f"replication/{replica_job}"
+
 
 def test_sandbox_limits(lab):
     source = """import os,socket
@@ -99,6 +218,21 @@ def decide():
         prototypes.machine("def decide():\n while True: pass") as call,
     ):
         call("decide")
+
+
+def test_lua_planning_value_function_is_numeric_and_bounded():
+    source = """function decide(observation,actions,scores,model) return 0 end
+function value(observation,model) return observation.view.game.ante * 100 end"""
+    with prototypes.machine(source, language="lua") as call:
+        assert call("value", {"view": {"game": {"ante": 2}}}, None) == 200
+
+    invalid = """function decide(observation,actions,scores,model) return 0 end
+function value(observation,model) return 0/0 end"""
+    with (
+        prototypes.machine(invalid, language="lua") as call,
+        pytest.raises(ValueError),
+    ):
+        call("value", {}, None)
 
 
 def test_agents_two_runtimes_replayed_and_separated(lab):
@@ -125,11 +259,60 @@ end"""
         prototypes.agents(job, spec, {"source": "def decide(*a):return True"})
 
 
+def test_planning_study_executes_search_and_records_host_metrics(lab):
+    spec = store.Spec(kind="prototype", games=2, deck="red", stake=1)
+    job = store.submit(spec)
+    source = """def decide(observation,actions,scores,model):
+    return max(range(len(scores)),key=lambda i:scores[i])
+
+def value(observation,model):
+    return observation['view']['game']['ante'] * 100"""
+    config = {
+        "algorithm": "uct",
+        "search_depth": 1,
+        "worlds": 1,
+        "simulations": 1,
+        "beam_width": 1,
+        "branching": 1,
+        "node_budget": 8,
+        "game_node_budget": 12000,
+        "rollout_steps": 1,
+        "widening": 1.5,
+        "exploration": 2.0,
+    }
+    result = prototypes.agents(
+        job, spec, {"source": source}, planning=config
+    )
+    assert result["candidate"]["n"] == result["baseline"]["n"] == 2
+    assert 0 <= result["different_traces"] <= 2
+    assert result["search"]["decisions"] > 0
+    assert result["search"]["simulations"] > 0
+    assert result["search"]["nodes"] > 0
+    assert result["search"]["decisions_per_second"] > 0
+    events = store.events(job, "study_search")
+    assert len(events) == 2
+    assert all(event["payload"]["nodes"] <= config["game_node_budget"] for event in events)
+
+
 def test_autonomous_study_recovery_and_recall(lab, monkeypatch, client):
     direction = autonomy.Direction(
+        stage="feasibility",
         direction="Heap comparison",
         question="Can search.plays use heap selection?",
         rationale="Test exact ranking under ties.",
+        family="runtime",
+        subtrack="top-k selection",
+        hypothesis="A heap reduces ranking latency for large score sets.",
+        expected_improvement="Reduce ranking latency without changing exact top-k order.",
+        baseline="Stable full sorting in the current host.",
+        alternatives=["Built-in nsmallest", "Fixed-size binary heap"],
+        prototype="Compare exact top-k outputs and batch latency.",
+        evaluation="Paired opening positions with identical score arrays.",
+        success_criteria="At least ten percent lower median latency.",
+        failure_criteria="Wrong order or no repeatable speedup.",
+        resource_budget="24 openings, CPU-only, under one minute.",
+        expected_information_gain="Measure the workload crossover for top-k selection.",
+        prior_difference="Extends the earlier ranking benchmark to a larger score pool.",
         deck="red",
         stake=8,
         objective="gold",
@@ -240,6 +423,14 @@ def test_final_isolation_even_after_indexing(lab):
     with pytest.raises(ValueError):
         studies.run_study(final, store.Spec(kind="final", games=128))
     assert not incumbent.selected("gold")
+
+
+def test_advanced_research_portfolio_is_in_local_source_index(lab):
+    library.sync()
+    matches = library.search("progressive widening PUCT", local=True)
+    assert any(
+        item["ref"].startswith("docs/RESEARCH_PORTFOLIO.md:") for item in matches
+    )
 
 
 def test_prototype_cannot_promote(lab):

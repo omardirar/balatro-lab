@@ -24,6 +24,25 @@ def test_splits():
     assert not compare(win, loss, "endless")["retain"]
 
 
+def test_paired_comparisons_report_metric_appropriate_intervals():
+    baseline = [
+        {"won": False, "ante": ante, "total": 100, "peak": 20, "build": []}
+        for ante in (2, 3, 4, 5)
+    ]
+    candidate = [
+        {"won": index == 1, "ante": ante, "total": 100, "peak": 20, "build": []}
+        for index, ante in enumerate((3, 3, 6, 5))
+    ]
+    gold = compare(baseline, candidate, "gold")
+    endless = compare(baseline, candidate, "endless")
+    assert gold["metric"] == "won"
+    assert gold["delta_ci95"][0] < 0 < gold["delta_ci95"][1]
+    assert gold["delta_interval_method"] == "paired t interval"
+    assert endless["metric"] == "ante"
+    assert endless["delta_ci95"][0] < endless["delta"] < endless["delta_ci95"][1]
+    assert endless["delta_interval_method"] == "paired t interval"
+
+
 def test_repeatable():
     args = (s.Spec(), "DEVLIVE", Program(samples=1), None, False)
     assert play(args) == play(args)
