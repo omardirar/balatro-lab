@@ -69,9 +69,12 @@ def test_rule_interpreter():
         "seed",
         "2**4",
         "cash/0",
+        "cash/hands",
+        "cash/100",
         "-float('inf')",
     ):
         with pytest.raises(ValueError):
             rule(text)
     g = Game.new("b_red", 8, "TESTSEED")
     assert weight(Program(rules=[rule("1 - 0.1 * ante")]), g, "joker") == 0.9
+    assert weight(Program(rules=[rule("min(1, cash / 3)")]), g, "joker") == 1

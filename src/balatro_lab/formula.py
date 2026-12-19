@@ -43,6 +43,14 @@ def compute(node, values):
             compute(node.left, values), compute(node.right, values)
         )
     if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Div)
+        and isinstance(node.right, ast.Constant)
+        and type(node.right.value) in (int, float)
+        and 0.05 <= node.right.value <= 20
+    ):
+        return compute(node.left, values) / node.right.value
+    if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id in {"min", "max"}
@@ -52,7 +60,7 @@ def compute(node, values):
         op = min if node.func.id == "min" else max
         return op(compute(node.args[0], values), compute(node.args[1], values))
     raise ValueError(
-        "Only ante, cash, jokers, hands, discards, constants up to 20, + - *, binary min/max"
+        "Only ante, cash, jokers, hands, discards, constants up to 20, + - *, / by a positive numeric constant from 0.05 to 20, binary min/max"
     )
 
 

@@ -54,6 +54,10 @@ try {
   assert.equal((await page.request.get("http://127.0.0.1:18765/lab/manifest.webmanifest")).status(), 200);
   await page.evaluate(() => navigator.serviceWorker.ready);
   assert.equal(await page.evaluate(async () => (await caches.match("/api/lab/overview")) === undefined), true);
+  assert.equal(await page.evaluate(async () => Boolean(await caches.match("/lab/app.js"))), true);
+  await page.context().setOffline(true);
+  await page.reload();
+  await page.getByRole("heading", { name: "Mastery", exact: true }).waitFor();
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();
