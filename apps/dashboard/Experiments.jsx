@@ -1,3 +1,4 @@
+import { Study } from "./Programme";
 import React, { useState, useEffect } from "react";
 import { FlaskConical, GitCompare, ArrowLeft } from "lucide-react";
 import { usePage, useQuery } from "./api";
@@ -70,10 +71,7 @@ function Comparison({ result: r }) {
 }
 function Trace({ job, game }) {
   const trace = useQuery(
-    "experiments/" +
-      job +
-      "/events?kind=game&limit=1&before=" +
-      (game.event + 1),
+    "experiments/" + job + "/events?limit=1&before=" + (game.event + 1),
   );
   const event = trace.data?.items[0];
   return (
@@ -127,6 +125,10 @@ function Detail({ job, live }) {
       <h3>{d.hypothesis || d.direction?.question || title(d.spec.kind)}</h3>
       {d.direction && <p>{d.direction.rationale}</p>}
       {d.error && <p role="alert">{d.error}</p>}
+      {d.study && <Study data={d.study} />}
+      {d.study?.study_result?.candidate?.n && (
+        <Comparison result={d.study.study_result} />
+      )}
       {d.results && <Comparison result={d.results} />}
       {d.finding && (
         <details>
@@ -135,30 +137,32 @@ function Detail({ job, live }) {
           <p>{d.finding.next_hypothesis}</p>
         </details>
       )}
-      <details>
-        <summary>Policy, lineage and protocol</summary>
-        <Facts
-          items={{
-            Baseline: model(d.protocol.base_model),
-            Candidate: model(d.protocol.model),
-            Architecture: d.model?.architecture || d.proposal?.architecture,
-            "Parent experiment": d.parent_model ? (
-              <Link job={d.parent_model} />
-            ) : null,
-            "Source revision": d.source?.revision?.slice(0, 12),
-            Protocol: d.protocol.version,
-            "Replicated from": d.protocol.replication ? (
-              <Link job={d.protocol.replication} />
-            ) : null,
-          }}
-        />
-        {["baseline", "candidate"].map((k) => (
-          <div key={k}>
-            <strong>{title(k)}</strong>
-            <pre>{JSON.stringify(d.protocol[k], null, 2)}</pre>
-          </div>
-        ))}
-      </details>
+      {!d.study && (
+        <details>
+          <summary>Policy, lineage and protocol</summary>
+          <Facts
+            items={{
+              Baseline: model(d.protocol.base_model),
+              Candidate: model(d.protocol.model),
+              Architecture: d.model?.architecture || d.proposal?.architecture,
+              "Parent experiment": d.parent_model ? (
+                <Link job={d.parent_model} />
+              ) : null,
+              "Source revision": d.source?.revision?.slice(0, 12),
+              Protocol: d.protocol.version,
+              "Replicated from": d.protocol.replication ? (
+                <Link job={d.protocol.replication} />
+              ) : null,
+            }}
+          />
+          {["baseline", "candidate"].map((k) => (
+            <div key={k}>
+              <strong>{title(k)}</strong>
+              <pre>{JSON.stringify(d.protocol[k], null, 2)}</pre>
+            </div>
+          ))}
+        </details>
+      )}
       <details>
         <summary>Runtime and training · {fmt(d.seconds)} s</summary>
         <Facts
@@ -244,7 +248,10 @@ export default function Experiments({ live, id, filter }) {
                 ["endless", "Endless"],
               ],
             ],
-            kind: ["All methods", ["cycle", "benchmark", "train", "final"]],
+            kind: [
+              "All methods",
+              ["cycle", "benchmark", "train", "prototype", "final"],
+            ],
           }}
         />
         {page.items.map((d) => (

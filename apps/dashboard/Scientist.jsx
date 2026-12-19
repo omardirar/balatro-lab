@@ -1,3 +1,4 @@
+import { Programme } from "./Programme";
 import React, { useState } from "react";
 import {
   History,
@@ -138,6 +139,7 @@ export default function Scientist({ live }) {
     <div className="workspace">
       <div className="stack">
         <Direction live={live} />
+        <Programme live={live} />
         <Finding finding={live.state?.latest_finding} />
         <Panel icon={NotebookText} title="Research notes">
           {notes.items.map((n) => (

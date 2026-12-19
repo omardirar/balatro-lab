@@ -69,7 +69,9 @@ export function Direction({ live }) {
           <div className="tags">
             <span>{config(p)}</span>
             <span>{objective(p.objective)}</span>
-            <span>{p.games} pairs</span>
+            <span>
+              {p.games} {p.operation === "prototype" ? "inputs" : "pairs"}
+            </span>
           </div>
           <h3>{p.question}</h3>
           <small>Qwen · {title(p.direction)}</small>
@@ -93,6 +95,12 @@ export function Direction({ live }) {
                 {title(p.operation)} · {title(s.job_status)}
               </small>
             </div>
+            {s.study_review && (
+              <>
+                <p>{s.study_review.conclusion}</p>
+                <small>Next · {s.study_review.next_hypothesis}</small>
+              </>
+            )}
             {s.job_status === "failed" && (
               <p role="alert">
                 {s.job_error ||
