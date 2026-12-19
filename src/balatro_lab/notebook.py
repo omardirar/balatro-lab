@@ -412,7 +412,10 @@ def memories(note):
 def sync_notes():
     # Read completed records first. Notebook and ledger never share a write transaction.
     with db() as c:
-        saved = {r[0] for r in c.execute("select job from entries where type='note'")}
+        saved = {
+            r[0]
+            for r in c.execute("select job from entries where type in ('note','idea')")
+        }
     with store.read() as c:
         ids = [
             row[0]
@@ -450,6 +453,22 @@ def sync_notes():
                     },
                     job,
                     f"cycle/{job}/{i}",
+                    at,
+                )
+            if note.get("proposal"):
+                proposal = note["proposal"]
+                append(
+                    c,
+                    "idea",
+                    {
+                        **common,
+                        "hypothesis": proposal.get("hypothesis"),
+                        "tool": proposal.get("tool"),
+                        "status": "proposed",
+                        "references": [f"Proposal in Experiment #{job}"],
+                    },
+                    job,
+                    f"idea/{job}",
                     at,
                 )
 

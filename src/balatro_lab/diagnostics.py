@@ -100,4 +100,9 @@ def check(cycle=False):
 
 
 if __name__ == "__main__":
-    check("--cycle" in sys.argv)
+    if "--study" in sys.argv:
+        from .demo import demonstrate
+
+        demonstrate()
+    else:
+        check("--cycle" in sys.argv)

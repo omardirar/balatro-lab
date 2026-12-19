@@ -180,6 +180,7 @@ export function Study({ data: s }) {
           <pre>{a.excerpt}</pre>
         </details>
       ))}
+      {s.branches?.map(b=><p key={b.name}>Branch · {b.name} · {b.commit.slice(0,12)}</p>)}
       {s.attempts.map((a, i) => (
         <details key={i}>
           <summary>

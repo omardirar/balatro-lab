@@ -52,6 +52,7 @@ class Request(BaseModel):
         "wheel",
         "crates",
         "file",
+        "snapshot",
     ]
     key: str = Field(
         min_length=1, max_length=160, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._+ /-]*$"
@@ -97,6 +98,11 @@ def read_source(req):
         if key.count("/") != 1:
             raise ValueError("Expected owner/repository")
         url = f"https://api.github.com/repos/{key}"
+    elif provider == "snapshot":
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/[a-f0-9]{40}", key):
+            raise ValueError("Expected owner/repository/full-commit")
+        repo, version = key.rsplit("/", 1)
+        url = f"https://codeload.github.com/{repo}/zip/{version}"
     elif provider == "file":
         owner, repo, version, path = key.split("/", 3)
         if not re.fullmatch("[0-9a-f]{40}", version):
@@ -116,7 +122,13 @@ def read_source(req):
         url = DOCS[site] + quote(path)
     raw = download(url)
     payload = {}
-    text = raw.decode(errors="replace")
+    if provider == "snapshot":
+        if not raw.startswith(b"PK\x03\x04"):
+            raise ValueError("Expected repository archive")
+        payload["body"] = base64.b64encode(raw).decode()
+        text = "Pinned repository archive. Read files with the file tool."
+    else:
+        text = raw.decode(errors="replace")
     if provider in ("pypi", "wheel"):
         package = strict_loads(raw)
         info = package["info"]

@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import evaluate, library, prototypes, sources, store
+from . import evaluate, library, prototypes, sources, store, workspace
 from .artifacts import sha
 from .ollama import ask
 from .scientist import once
@@ -156,7 +156,7 @@ def prompt(job, schema, task, data, validate=None):
     ).model_dump()
 
 
-def research(job, plan):
+def research(job, plan, folder):
     library.sync()
     query = plan["question"]
     context = once(
@@ -180,7 +180,7 @@ or agent (Python or Lua agent vs greedy action policy on paired games, wins for 
 Python agents may train on separate labelled public opening positions. CPU, 1 GiB, 30 CPU seconds per process.
 Choose a local source search and up to four public reads. No private data in keys. Providers and key formats:
 docs site/path.html sites {list(sources.DOCS)} e.g. python/heapq.html or sortedcontainers/sortedlist.html,
-pypi project, crates crate, repositories keywords, github owner/repo, file owner/repo/fullsha/path, papers keywords, arxiv ID.
+pypi project, crates crate, repositories keywords, github owner/repo, snapshot owner/repo/fullsha to archive a small pinned repository, file owner/repo/fullsha/path, papers keywords, arxiv ID.
 Available reviewed Python pins {sources.PINS}. Other technologies can be researched without installation.
 Follow the requested technical question.""",
             context,
@@ -212,8 +212,15 @@ Follow the requested technical question.""",
         )
         if not prev:
             prev = acquire(job, req) | {"number": i}
+            if req.provider == "snapshot" and "body" in prev:
+                raw = base64.b64decode(prev.pop("body"), validate=True)
+                if len(raw) > 4 << 20 or sha(raw) != prev["sha256"]:
+                    raise ValueError("Invalid archive")
+                prev["archive"] = f"source-{i}.zip"
+                save(folder / prev["archive"], raw)
             store.log(job, "source_read", **prev)
         refs.append(prev | {"excerpt": prev.get("excerpt", "")[:1550]})
+    save(folder / "sources.json", refs)
     assessment = once(
         job,
         "assessment",
@@ -293,6 +300,7 @@ def experiment(job, spec, folder, d, assessment, local, wheel):
             folder / f"candidate-{number}.{'py' if d.language == 'python' else 'lua'}",
             source.encode(),
         )
+        workspace.snapshot(job, folder, number)
         implementation = {"source": source, "language": d.language, "wheel": wheel}
         try:
             if ranking:
@@ -332,9 +340,9 @@ def run_study(job, spec):
     if spec.kind != "prototype":
         raise ValueError("Development prototypes only")
     plan = store.events(job, "direction", 1)[0]["payload"]
-    d, assessment, local = research(job, plan)
     folder = store.HOME / "studies" / f"study-{job}"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    d, assessment, local = research(job, plan, folder)
     save(
         folder / "plan.json",
         {

@@ -27,6 +27,7 @@ KINDS = (
     "model",
     "results",
     "usage",
+    "idea",
 )
 
 

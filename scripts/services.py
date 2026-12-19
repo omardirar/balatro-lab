@@ -148,7 +148,7 @@ def install(components):
         systemctl("is-active", target)
 
 
-def probe(cycle):
+def probe(cycle, study=False):
     from balatro_lab.evaluate import qualification
 
     for name in (
@@ -172,7 +172,8 @@ def probe(cycle):
         .replace("Type=exec", "Type=oneshot")
         .replace(
             "balatro_lab.worker",
-            "balatro_lab.diagnostics" + (" --cycle" if cycle else ""),
+            "balatro_lab.diagnostics"
+            + (" --study" if study else " --cycle" if cycle else ""),
         )
         .replace(f"LAB_HOME={ROOT}/data ", f"LAB_HOME={work} ")
         + "\nTimeoutStartSec=600\n"
@@ -200,9 +201,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Include a real local Qwen cycle in the separate probe ledger",
     )
+    parser.add_argument(
+        "--study",
+        action="store_true",
+        help="Run a live technical prototype and recall probe",
+    )
     args = parser.parse_args()
     verify()
     if args.action == "install":
         install(args.component or ["worker", "local"])
     if args.action == "probe":
-        probe(args.cycle)
+        probe(args.cycle, args.study)

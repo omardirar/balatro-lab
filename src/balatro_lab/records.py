@@ -175,6 +175,13 @@ def summarize(c, job, detail=False):
                 )
                 if k in data
             }
+            info["study"]["branches"] = [
+                json.loads(r[0])
+                for r in c.execute(
+                    "select payload from events where job=? and kind glob 'branch_[0-3]' order by id",
+                    (job["id"],),
+                )
+            ]
             info["study"]["sources"] = [
                 json.loads(r[0])
                 for r in c.execute(
