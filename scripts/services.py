@@ -108,7 +108,7 @@ def install(components):
         Network.model_validate(tomllib.loads(config.read_text()))
         if not (ROOT / "src/balatro_lab/gateway.py").exists():
             raise RuntimeError("Missing gateway")
-    if "worker" in components and (ROOT / "data/research.db").exists():
+    if {"worker", "local"}.intersection(components) and (ROOT / "data/research.db").exists():
         with sqlite3.connect(f"file:{ROOT}/data/research.db?mode=ro", uri=True) as con:
             if con.execute("select 1 from jobs where status='running'").fetchone():
                 raise RuntimeError("An experiment is running. Deploy after completion.")
@@ -135,12 +135,10 @@ def install(components):
     systemctl("daemon-reload")
     if "reader.socket" in modules:
         systemctl("start", filename("reader.socket"))
-        if "reader.service" in changed:
-            systemctl("try-restart", filename("reader.service"))
+        systemctl("try-restart", filename("reader.service"))
     if "inference.socket" in modules:
         systemctl("start", filename("inference.socket"))
-        if "inference.service" in changed:
-            systemctl("try-restart", filename("inference.service"))
+        systemctl("try-restart", filename("inference.service"))
     for component in components:
         target = filename(NAMES[component][-1])
         systemctl("enable", target)

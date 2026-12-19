@@ -6,6 +6,7 @@
 * Added staged research proposals, development-only adaptive family allocation, prior-work retrieval, within-family alpha spending, paired-delta intervals, and planning cost telemetry in the programme dashboard.
 * Added fresh-seed replication for frozen technical prototypes, including source-hash and search-budget provenance. Replications cannot retain or request integration review.
 * Added information-boundary, budget-fairness, prototype isolation, portfolio, prompt-budget, and replication tests. The new search methods have feasibility coverage only; no strength gain or 95% Gold Stake claim is established.
+* Updated deployment units to mount portfolio guidance read-only and refresh code-backed reader and inference relays, with active-job protection.
 
 ## 18 December 2026
 

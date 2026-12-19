@@ -1,3 +1,4 @@
+import importlib.util
 from pathlib import Path
 
 import httpx
@@ -5,7 +6,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from balatro_lab import health, relay, store
+from balatro_lab.autonomy import Direction
 from balatro_lab.ollama import MODEL
+
+SERVICE_SPEC = importlib.util.spec_from_file_location(
+    "balatro_lab_services", Path(__file__).resolve().parents[1] / "scripts/services.py"
+)
+services = importlib.util.module_from_spec(SERVICE_SPEC)
+SERVICE_SPEC.loader.exec_module(services)
 
 OPTIONS = {"seed": 41, "temperature": 0, "num_ctx": 32768, "num_predict": 900}
 
@@ -49,7 +57,14 @@ def test_relay(monkeypatch):
             assert client.post("/api/chat", json={**body, **patch}).status_code == 422
         assert client.post("/api/chat", content=b" " * 65537).status_code == 413
         assert client.post("/api/chat", json=body).status_code == 200
-        assert called == ["/api/chat"]
+        assert (
+            client.post(
+                "/api/chat",
+                json={**body, "format": Direction.model_json_schema()},
+            ).status_code
+            == 200
+        )
+        assert called == ["/api/chat", "/api/chat"]
 
 
 def test_local_only_client(monkeypatch):
@@ -99,6 +114,49 @@ def test_unit_layout():
     assert all(x not in lan for x in ("inference.sock", "/data", "nvidia", "0.0.0.0"))
     assert "ProtectHome=tmpfs" in (templates / "base.conf").read_text()
     assert "127.0.0.1:8765" in (templates / "balatro-lab-serve.socket").read_text()
+
+
+def test_install_restarts_private_relays_for_code_deploy(monkeypatch, tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    monkeypatch.setattr(services, "UNITS", units)
+    for name in services.NAMES["local"]:
+        (units / services.filename(name)).write_text(services.render(name))
+    monkeypatch.setattr(services, "checked", lambda *args: "no")
+
+    class EmptyLedger:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def execute(self, *_):
+            return self
+
+        def fetchone(self):
+            return None
+
+    class ActiveLedger(EmptyLedger):
+        def fetchone(self):
+            return (1,)
+
+    monkeypatch.setattr(
+        services.sqlite3, "connect", lambda *args, **kwargs: ActiveLedger()
+    )
+    calls = []
+    monkeypatch.setattr(services, "systemctl", lambda *args: calls.append(args))
+
+    with pytest.raises(RuntimeError, match="experiment is running"):
+        services.install(["local"])
+    assert not calls
+
+    monkeypatch.setattr(
+        services.sqlite3, "connect", lambda *args, **kwargs: EmptyLedger()
+    )
+    services.install(["local"])
+
+    assert ("try-restart", "balatro-lab-inference.service") in calls
 
 
 def test_gpu_decimal_and_missing_sensors(monkeypatch):
