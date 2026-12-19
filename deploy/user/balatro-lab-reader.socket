@@ -1,0 +1,8 @@
+[Unit]
+Description=Balatro Lab · public research socket
+
+[Socket]
+ListenStream=%t/balatro-lab/reader.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes

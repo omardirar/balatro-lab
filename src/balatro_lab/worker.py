@@ -83,7 +83,11 @@ def run_one(job, spec, monitor=None):
             env={
                 **{
                     k: os.environ[k]
-                    for k in ("LAB_INFERENCE_SOCKET", "LAB_REVISION")
+                    for k in (
+                        "LAB_INFERENCE_SOCKET",
+                        "LAB_READER_SOCKET",
+                        "LAB_REVISION",
+                    )
                     if k in os.environ
                 },
                 "PATH": "/usr/bin",
@@ -178,7 +182,7 @@ def run_one(job, spec, monitor=None):
                 source.seek(max(0, path.stat().st_size - 3000))
                 tail = source.read(3000).decode(errors="replace")
             fail(c, row, error or tail or f"Exit {child.returncode}")
-            if row["attempt"] > spec.retries and spec.kind == "cycle":
+            if row["attempt"] > spec.retries and spec.kind in ("cycle", "prototype"):
                 from .records import public_error
 
                 c.execute(

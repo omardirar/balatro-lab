@@ -162,6 +162,10 @@ def run(job, spec):
         for k in ("source", "engine", "torch", "python", "qualified")
     ):
         raise ValueError("Source changed since interruption. Start a fresh job.")
+    if spec.kind == "prototype":
+        from .studies import run_study
+
+        return run_study(job, spec)
     key = f"{spec.objective}/{spec.deck}/{spec.stake}"
     memory = history(key)
     current = once(

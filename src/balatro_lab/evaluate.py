@@ -48,7 +48,7 @@ def qualification():
     raise RuntimeError("Run scripts/qualify.py against this build before experiments")
 
 
-def play(args, tape=None):
+def play(args, tape=None, *, policy=None):
     spec, seed, program, model, collect = args
     arena = Arena(spec.deck, spec.stake, seed)
     net = None
@@ -68,6 +68,8 @@ def play(args, tape=None):
         act = (
             decode_action(tape[len(trace)])
             if tape is not None
+            else policy(arena.observe())
+            if policy is not None
             else decide(
                 arena.observe(), program, spec.objective, not swapped, net, examples
             )

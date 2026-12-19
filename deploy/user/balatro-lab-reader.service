@@ -1,0 +1,11 @@
+[Unit]
+Description=Balatro Lab · typed public source reader
+Requires=balatro-lab-reader.socket
+After=balatro-lab-reader.socket
+
+@BASE@
+@WEB@
+[Service]
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+BindReadOnlyPaths=/run/systemd/resolve/io.systemd.Resolve
+ExecStart=/usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 HOME=/tmp @ROOT@/.venv/bin/python -IB -m balatro_lab.sources

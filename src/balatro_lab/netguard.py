@@ -32,7 +32,9 @@ def constrain(*, bind=None, connect=None, unix=None):
     try:
         for perm, port in ((BIND_TCP, bind), (CONNECT_TCP, connect)):
             if port is not None:
-                if type(port) is not int or not 1024 <= port < 65536:
+                if type(port) is not int or not (
+                    1024 <= port < 65536 or (perm == CONNECT_TCP and port == 443)
+                ):
                     raise ValueError("Invalid port")
                 rule = (ct.c_uint64 * 2)(perm, port)
                 checked(libc.syscall(ADD, ruleset, 2, ct.byref(rule), 0))

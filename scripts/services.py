@@ -19,7 +19,13 @@ UNITS = CONFIG / "systemd/user"
 RUNTIME = Path(f"/run/user/{os.getuid()}/systemd/user")
 LABEL = "# Managed by Balatro Lab scripts/services.py\n"
 NAMES = {
-    "worker": ["inference.socket", "inference.service", "worker.service"],
+    "worker": [
+        "reader.socket",
+        "reader.service",
+        "inference.socket",
+        "inference.service",
+        "worker.service",
+    ],
     "local": ["inference.socket", "inference.service", "serve.socket", "serve.service"],
     "lan": ["lan.service"],
 }
@@ -127,6 +133,10 @@ def install(components):
             if transient == "yes":
                 systemctl("stop", filename(name))
     systemctl("daemon-reload")
+    if "reader.socket" in modules:
+        systemctl("start", filename("reader.socket"))
+        if "reader.service" in changed:
+            systemctl("try-restart", filename("reader.service"))
     if "inference.socket" in modules:
         systemctl("start", filename("inference.socket"))
         if "inference.service" in changed:
@@ -141,7 +151,12 @@ def install(components):
 def probe(cycle):
     from balatro_lab.evaluate import qualification
 
-    for name in ("inference.socket", "inference.service"):
+    for name in (
+        "reader.socket",
+        "reader.service",
+        "inference.socket",
+        "inference.service",
+    ):
         write(UNITS / filename(name), render(name))
     systemctl("daemon-reload")
     systemctl("start", filename("inference.socket"))

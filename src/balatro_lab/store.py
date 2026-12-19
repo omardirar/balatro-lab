@@ -43,7 +43,7 @@ class TrainingOptions(BaseModel):
 
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
-    kind: Literal["cycle", "benchmark", "train", "final"] = "cycle"
+    kind: Literal["cycle", "benchmark", "train", "prototype", "final"] = "cycle"
     objective: Literal["gold", "endless"] = "gold"
     deck: Deck = "red"
     stake: int = Field(8, ge=1, le=8)
@@ -66,7 +66,7 @@ class Spec(BaseModel):
     def protocol(self):
         if self.kind == "final" and (self.games != 128 or self.stake != 8):
             raise ValueError("Final requires 128 games at stake 8")
-        if self.kind in ("train", "cycle") and self.model is not None:
+        if self.kind in ("train", "cycle", "prototype") and self.model is not None:
             raise ValueError("Use benchmark to evaluate a model")
         return self
 

@@ -17,7 +17,16 @@ MAX_RECORD = 4 << 20
 
 
 def sandbox_command(op: str, gpu: bool) -> list[str]:
-    if op not in {"play", "fit", "verify", "audit", "regression", "probe", "score"}:
+    if op not in {
+        "play",
+        "fit",
+        "verify",
+        "audit",
+        "regression",
+        "prototype",
+        "probe",
+        "score",
+    }:
         raise ValueError("Unknown compute operation")
     args = [
         "/usr/bin/bwrap",
@@ -62,7 +71,7 @@ def sandbox_command(op: str, gpu: bool) -> list[str]:
         "--dev",
         "/dev",
         "--size",
-        str(1024**3),
+        str(16 << 20 if op == "prototype" else 1024**3),
         "--tmpfs",
         "/tmp",
         "--chdir",
@@ -99,7 +108,7 @@ def sandbox_command(op: str, gpu: bool) -> list[str]:
     ]
 
 
-def restrict_process():
+def restrict_process(prototype=False):
     """Deny new executables, namespaces and non-Unix sockets after namespace setup."""
     import errno
     import resource
@@ -199,6 +208,23 @@ def restrict_process():
             forbid("clone", Compare(0, 7, bit, bit))  # SCMP_CMP_MASKED_EQ
         for call in ("socket", "socketpair"):
             forbid(call, Compare(0, 1, socket.AF_UNIX, 0))  # SCMP_CMP_NE
+        if prototype:
+            for call in (
+                "fork",
+                "vfork",
+                "clone",
+                "socket",
+                "socketpair",
+                "memfd_create",
+                "setsid",
+            ):
+                forbid(call)
+            for cap, limit in [
+                (resource.RLIMIT_CPU, 30),
+                (resource.RLIMIT_AS, 1024 << 20),
+                (resource.RLIMIT_FSIZE, 1 << 20),
+            ]:
+                resource.setrlimit(cap, (limit, limit))
         if sec.seccomp_load(ctx):
             raise RuntimeError("Failed to load seccomp")
     finally:

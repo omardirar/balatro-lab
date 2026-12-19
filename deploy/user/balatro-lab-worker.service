@@ -1,14 +1,14 @@
 [Unit]
 Description=Balatro Lab · research coordinator and isolated compute
-Requires=balatro-lab-inference.socket
-After=balatro-lab-inference.socket
-PartOf=balatro-lab-inference.socket
+Requires=balatro-lab-inference.socket balatro-lab-reader.socket
+After=balatro-lab-inference.socket balatro-lab-reader.socket
+PartOf=balatro-lab-inference.socket balatro-lab-reader.socket
 
 @BASE@
 [Service]
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
-BindReadOnlyPaths=@ROOT@/scripts/qualify.py @ROOT@/docs/SCIENTIST.md @ROOT@/docs/RESEARCH_CHARTER.md @ROOT@/tests @ROOT@/pyproject.toml @ROOT@/uv.lock %t/balatro-lab/inference.sock
+BindReadOnlyPaths=@ROOT@/scripts/qualify.py @ROOT@/docs/SCIENTIST.md @ROOT@/docs/RESEARCH_CHARTER.md @ROOT@/tests @ROOT@/pyproject.toml @ROOT@/uv.lock %t/balatro-lab/inference.sock %t/balatro-lab/reader.sock @ROOT@/docs/RESEARCH_PLATFORM.md
 BindPaths=@ROOT@/data -/dev/nvidia0 -/dev/nvidiactl -/dev/nvidia-uvm
 ReadWritePaths=@ROOT@/data
 Nice=5
@@ -16,7 +16,7 @@ TasksMax=240
 CPUQuota=700%
 MemoryMax=18G
 MemoryHigh=15G
-ExecStart=/usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 HOME=/tmp LAB_HOME=@ROOT@/data LAB_REVISION=@REV@ LAB_INFERENCE_SOCKET=%t/balatro-lab/inference.sock @ROOT@/.venv/bin/python -IB -m balatro_lab.worker
+ExecStart=/usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 HOME=/tmp LAB_HOME=@ROOT@/data LAB_REVISION=@REV@ LAB_READER_SOCKET=%t/balatro-lab/reader.sock LAB_INFERENCE_SOCKET=%t/balatro-lab/inference.sock @ROOT@/.venv/bin/python -IB -m balatro_lab.worker
 
 [Install]
 WantedBy=default.target

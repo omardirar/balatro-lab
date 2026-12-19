@@ -100,7 +100,11 @@ def emit(data):
 def main():
     if not Path("/app/src/balatro_lab/compute.py").is_file() or os.getuid() != 65534:
         raise RuntimeError("Compute requires the private namespace")
-    restrict_process()
+    restrict_process(sys.argv[1] == "prototype")
+    if sys.argv[1] == "prototype":
+        from .prototype_runtime import serve
+
+        return serve()
     raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
     if len(raw) > MAX_REQUEST:
         raise ValueError("Oversized input")
