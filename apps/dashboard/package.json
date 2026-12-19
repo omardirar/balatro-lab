@@ -8,7 +8,7 @@
     "playwright-core": "^1.66.1"
   },
   "scripts": {
-    "build": "esbuild main.jsx --bundle --minify --outfile=dist/app.js && cp index.html style.css dist/",
+    "build": "esbuild main.jsx --bundle --minify --outfile=dist/app.js && cp index.html style.css sw.js manifest.webmanifest icon-*.png dist/",
     "test": "node test.mjs"
   }
 }
