@@ -11,13 +11,32 @@ export default function Overview({ live, health }) {
   const s = live.state;
   const standard = o?.recent.filter((r) => r.objective === "gold") || [];
   const versions = o?.universal_incumbents;
+  const recap = o?.recap;
+  const latest = recap?.latest;
+  const player = (entry) => entry?.kind === "agent" || entry?.kind === "planning"
+    ? "Sandbox · " + entry.kind
+    : entry?.job ? model(entry.model) : "Reference program";
   return (
     <div className="workspace">
       <div className="stack">
         <Direction live={live} />
+        {recap && <Panel icon={Layers} title="Last 24 hours">
+          <div className="recap-stats">
+            {[[recap.measured,"Measured"],[recap.promotions,"Promoted"],[recap.failed,"Failed"],[recap.hours,"Run hours"]]
+              .map(([amount,label]) => <div key={label}><strong>{amount}</strong><small>{label}</small></div>)}
+          </div>
+          <div className="row"><strong>Promotion</strong><small>{recap.auto ? "Automatic after verification" : "Observation only"}</small></div>
+          {latest && <><div className="row"><Link job={latest.job}>Latest outcome</Link>
+            <b>{latest.lifecycle || latest.failure || latest.effect}</b></div>
+            {latest.measured?.confirmation_delta != null && <small>Confirmation · {latest.measured.metric === "won"
+              ? pct(latest.measured.confirmation_delta) + " win-rate change" : latest.measured.confirmation_delta.toFixed(2) + " ante change"}</small>}</>}
+          {recap.last_change && <div className="row"><Link job={recap.last_change.job}>{recap.last_change.kind}</Link>
+            <small>{date(recap.last_change.created)}</small></div>}
+          <small>{recap.runtime} timing studies · {recap.attempted} jobs in this period</small>
+        </Panel>}
         {error && <p role="alert">{error}</p>}
         <Panel
-          title="Development performance"
+          title="Exploration history"
           icon={ChartNoAxesCombined}
           extra={
             <a className="link" href="#mastery">
@@ -72,13 +91,13 @@ export default function Overview({ live, health }) {
             items={{
               Standard: (
                 <>
-                  {model(versions?.gold?.model)}{" "}
+                  {player(versions?.gold)}{" "}
                   <Link job={versions?.gold?.job} />
                 </>
               ),
               Endless: (
                 <>
-                  {model(versions?.endless?.model)}{" "}
+                  {player(versions?.endless)}{" "}
                   <Link job={versions?.endless?.job} />
                 </>
               ),

@@ -1,6 +1,7 @@
 """Render and install the native systemd user services on the local workstation."""
 
 import argparse
+import fcntl
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
 TEMPLATES = ROOT / "deploy/user"
 CONFIG = Path.home() / ".config"
 UNITS = CONFIG / "systemd/user"
@@ -83,6 +85,18 @@ def verify():
 
 
 def install(components):
+    DATA.mkdir(exist_ok=True)
+    with (DATA / "admission.lock").open("a") as permit:
+        try:
+            fcntl.flock(permit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(
+                "Planning or an experiment is running. Pause and drain first."
+            ) from exc
+        _install(components)
+
+
+def _install(components):
     modules = list(dict.fromkeys(n for k in components for n in NAMES[k]))
     if "lan" in components:
         config = CONFIG / "balatro-lab/lan.toml"
@@ -108,8 +122,8 @@ def install(components):
         Network.model_validate(tomllib.loads(config.read_text()))
         if not (ROOT / "src/balatro_lab/gateway.py").exists():
             raise RuntimeError("Missing gateway")
-    if {"worker", "local"}.intersection(components) and (ROOT / "data/research.db").exists():
-        with sqlite3.connect(f"file:{ROOT}/data/research.db?mode=ro", uri=True) as con:
+    if {"worker", "local"}.intersection(components) and (DATA / "research.db").exists():
+        with sqlite3.connect(f"file:{DATA}/research.db?mode=ro", uri=True) as con:
             if con.execute("select 1 from jobs where status='running'").fetchone():
                 raise RuntimeError("An experiment is running. Deploy after completion.")
     changed = []

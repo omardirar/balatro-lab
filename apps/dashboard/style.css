@@ -887,3 +887,17 @@ dd {
     font-size: 18px;
   }
 }
+
+.recap-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .5rem;
+}
+.recap-stats div {display: grid; gap: 4px; min-width: 0}
+.recap-stats strong {font-size: 1.4rem; font-variant-numeric: tabular-nums}
+.recap-stats small {font-size: .75rem; overflow-wrap: anywhere}
+.decision-log {display: grid; gap: .75rem; padding: 1rem 0; min-width: 0}
+.decision-log .row b, .row b {overflow-wrap: anywhere}
+@media (max-width: 450px) {
+  .recap-stats {grid-template-columns: repeat(2,minmax(0,1fr))}
+}

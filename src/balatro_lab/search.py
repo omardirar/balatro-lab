@@ -1,5 +1,6 @@
 """All planning starts with player_view. No true game, seed or RNG is accepted."""
 
+import hashlib
 from collections import Counter
 from itertools import combinations
 from math import log1p
@@ -50,6 +51,7 @@ class Rule(BaseModel):
 
 
 class Program(BaseModel):
+    discard_mode: Literal["auto", "always", "off"] = "auto"
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     beam: int = Field(default=2, ge=1, le=6)
     samples: int = Field(default=2, ge=0, le=6)
@@ -135,7 +137,143 @@ def preview_consumable(game, actions, best):
     return max(scores, key=lambda pair: pair[0])[1] if scores else None
 
 
-def tactical(view, g, actions, program, allow_swap, net, examples, context):
+def decision_features(view, g, action):
+    hand = view["hand"]
+    targets = set(getattr(action, "card_indices", ()))
+
+    def histogram(cards):
+        ranks = Counter(c["rank"] for c in cards)
+        suits = Counter(c["suit"] for c in cards)
+        return [
+            *(
+                ranks[r] / 5
+                for r in (
+                    "2",
+                    "3",
+                    "4",
+                    "5",
+                    "6",
+                    "7",
+                    "8",
+                    "9",
+                    "10",
+                    "Jack",
+                    "Queen",
+                    "King",
+                    "Ace",
+                )
+            ),
+            *(suits[s] / 5 for s in ("Hearts", "Clubs", "Diamonds", "Spades")),
+            sum(bool(c["debuff"]) for c in cards) / 5,
+            sum(c["key"] != "c_base" for c in cards) / 5,
+        ]
+
+    kind = (
+        g.preview_play(action.card_indices, rolls="low").hand_type
+        if isinstance(action, PlayHand)
+        else None
+    )
+    keys = {joker.key for joker in g.jokers}
+    item = None
+    if isinstance(action, BuyCard):
+        item = g.shop_jokers[action.shop_index]
+    if isinstance(action, PickPackCard):
+        item = g.pack_cards[action.card_index]
+    if isinstance(action, SellCard) and action.area == "jokers":
+        item = g.jokers[action.card_index]
+    types = (
+        BuyCard,
+        NextRound,
+        Reroll,
+        OpenBooster,
+        RedeemVoucher,
+        PickPackCard,
+        SkipPack,
+        SellCard,
+    )
+    return [
+        *histogram([c for i, c in enumerate(hand) if i in targets]),
+        *histogram([c for i, c in enumerate(hand) if i not in targets]),
+        *(float(kind == t) for t in sorted(view["hands"])),
+        *(float(isinstance(action, t)) for t in types),
+        len(keys & SCALING) / 5,
+        len(keys & FACE_JOKERS) / 5,
+        len(keys & FLUSH_JOKERS) / 5,
+        float({"j_photograph", "j_chad"} <= keys),
+        float(bool(keys & COPY_JOKERS)),
+        float(bool(item and item.rental)),
+        float(bool(item and item.key in PREMIUM | SCALING)),
+    ]
+
+
+def continuation(view, choices, context):
+    """Bounded counterfactuals from public reconstructions only, sharing draws per choice."""
+    scores = [0.0] * len(choices)
+    for i in range(2):
+        root = Game.from_player_view(view, seed=f"ALT{i:05}")
+        for j, (_, action) in enumerate(choices):
+            trial = root.clone()
+            if trial.check(action):
+                continue
+            trial.step(action)
+            # Advance through a short public continuation to the next scoring decision.
+            for _ in range(6):
+                if trial.phase in ("game_over", "round_eval", "selecting_hand"):
+                    break
+                legal = trial.legal_actions(Legality.BALATROBOT)
+                step = next(
+                    (
+                        a
+                        for a in legal
+                        if isinstance(a, (SelectBlind, NextRound, SkipPack, CashOut))
+                    ),
+                    None,
+                )
+                if step is None:
+                    break
+                trial.step(step)
+            if trial.phase == "game_over":
+                value = float(trial.won)
+            else:
+                cash = max(
+                    0, trial.dollars - 3 * sum(bool(x.rental) for x in trial.jokers)
+                )
+                if trial.phase == "selecting_hand":
+                    # Score the best follow-up without peeking at any subsequent draw.
+                    preview = max((v for v, _ in plays(trial)), default=0)
+                    remaining = max(1, trial.blind.chips - trial.chips)
+                    progress = min(1.0, preview * max(1, trial.hands_left) / remaining)
+                    clearance = 0.6 * float(preview >= remaining) + 0.4 * progress
+                else:
+                    clearance = float(trial.phase == "round_eval")
+                value = (
+                    0.68 * clearance
+                    + 0.12 * min(1, cash / 25)
+                    + 0.1 * min(1, trial.hands_left / 4)
+                    + 0.1
+                    * min(1, trial.ante / (8 if context.objective == "gold" else 16))
+                )
+            scores[j] += value / 2
+    return scores
+
+
+def collect_choices(examples, rows, choices, view, context, learning):
+    if learning:
+        values = continuation(view, choices, context)
+        examples.append((rows, max(range(len(rows)), key=values.__getitem__), values))
+    else:
+        examples.append((rows, max(range(len(rows)), key=lambda i: choices[i][0])))
+
+
+def sampled_seed(scenario, i):
+    if not scenario:
+        return f"MC{i:06d}"
+    return "M" + hashlib.sha256(f"{scenario}/{i}".encode()).hexdigest()[:7].upper()
+
+
+def tactical(
+    view, g, actions, program, allow_swap, net, examples, context, learning, scenario
+):
     ranked = sorted(plays(g), reverse=True)
     best, p = ranked[0]
     target = max(1, g.blind.chips - g.chips)
@@ -175,10 +313,12 @@ def tactical(view, g, actions, program, allow_swap, net, examples, context):
                 for item in choices
                 if item not in pool and len(pool) < program.beam
             )
-        if any(isinstance(a, Discard) for a in actions):
+        if program.discard_mode != "off" and any(
+            isinstance(a, Discard) for a in actions
+        ):
             pool.extend((0, d) for d in dict.fromkeys(discards(g)))
         worlds = [
-            Game.from_player_view(view, seed=f"MC{i:06d}")
+            Game.from_player_view(view, seed=sampled_seed(scenario, i))
             for i in range(program.samples)
         ]
         choices = []
@@ -205,6 +345,26 @@ def tactical(view, g, actions, program, allow_swap, net, examples, context):
                     value = score + future * 0.55
                 total += value
             choices.append((total / len(worlds), a))
+    elif (
+        program.discard_mode == "always"
+        and best < target
+        and any(isinstance(a, Discard) for a in actions)
+    ):
+        # Use only visible keep strength when the sampling budget is zero.
+        for action in dict.fromkeys(discards(g)):
+            kept = [c for i, c in enumerate(g.hand) if i not in action.card_indices]
+            strength = max(Counter(c.suit for c in kept).values(), default=0)
+            choices.append(
+                (
+                    best
+                    * (
+                        0.7
+                        + 0.08 * strength
+                        + 0.1 * weight(program, g, "discard", context)
+                    ),
+                    action,
+                )
+            )
     if examples is not None or net is not None:
         features = context.features(view)
         rows = [
@@ -220,11 +380,12 @@ def tactical(view, g, actions, program, allow_swap, net, examples, context):
                 log1p(max(0, s)) / 10,
                 min(2, s / target),
                 *features,
+                *decision_features(view, g, a),
             ]
             for s, a in choices
         ]
         if examples is not None:
-            examples.append((rows, max(range(len(rows)), key=lambda i: choices[i][0])))
+            collect_choices(examples, rows, choices, view, context, learning)
         if net is not None and best < target:
             estimates = net(rows)
             choices = [
@@ -434,7 +595,17 @@ def purchase(g, a, program, context, view):
     return value - cost
 
 
-def decide(view, program, objective="gold", allow_swap=True, net=None, examples=None):
+def decide(
+    view,
+    program,
+    objective="gold",
+    allow_swap=True,
+    net=None,
+    examples=None,
+    *,
+    learning=False,
+    scenario="",
+):
     context = Context.from_view(view, objective)
     g = Game.from_player_view(view, seed="THOUGHT")
     actions = g.legal_actions(Legality.BALATROBOT)
@@ -450,7 +621,71 @@ def decide(view, program, objective="gold", allow_swap=True, net=None, examples=
         ):
             return a
     if g.phase == "selecting_hand":
-        return tactical(view, g, actions, program, allow_swap, net, examples, context)
+        return tactical(
+            view,
+            g,
+            actions,
+            program,
+            allow_swap,
+            net,
+            examples,
+            context,
+            learning,
+            scenario,
+        )
+    if (learning or getattr(net, "shops", False)) and g.phase in (
+        "shop",
+        "pack_opening",
+    ):
+        options = [
+            (purchase(g, a, program, context, view), a)
+            for a in actions
+            if isinstance(
+                a,
+                (
+                    BuyCard,
+                    OpenBooster,
+                    PickPackCard,
+                    NextRound,
+                    SkipPack,
+                    RedeemVoucher,
+                    Reroll,
+                ),
+            )
+        ]
+        if program.shop == "build" and g.phase == "shop":
+            sell = replacement(g, actions, program, context, view)
+            if sell is not None:
+                options.append((1.0, sell))
+        options = sorted(
+            (item for item in options if item[0] > -100), key=lambda x: -x[0]
+        )[:9]
+        if len(options) > 1:
+            rows = [
+                [
+                    g.ante / 8,
+                    g.hands_left / 5,
+                    g.discards_left / 4,
+                    g.dollars / 25,
+                    len(g.jokers) / 5,
+                    0,
+                    0,
+                    0,
+                    log1p(max(0, s)) / 10,
+                    s / 10,
+                    *context.features(view),
+                    *decision_features(view, g, a),
+                ]
+                for s, a in options
+            ]
+            if learning and examples is not None:
+                collect_choices(examples, rows, options, view, context, True)
+            if getattr(net, "shops", False):
+                estimates = net(rows)
+                return max(
+                    zip(options, estimates, strict=True),
+                    key=lambda p: p[0][0] + 4 * p[1],
+                )[0][1]
     if program.shop == "build" and g.phase == "shop":
         sale = replacement(g, actions, program, context, view)
         if sale is not None:

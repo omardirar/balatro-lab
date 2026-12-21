@@ -212,7 +212,7 @@ export function Study({ data: s }) {
               />
             )
           )}
-          {r.metric && (
+          {r.candidate?.n && r.baseline?.n && (
             <Facts
               items={{
                 Metric: r.metric,
@@ -242,6 +242,7 @@ export function Study({ data: s }) {
               items={{
                 Algorithm: title(r.search.algorithm),
                 "Search decisions": r.search.decisions,
+                "Budget fallbacks": r.search.fallbacks,
                 "Search simulations / samples": r.search.simulations,
                 "Generated state transitions": r.search.nodes,
                 "Nodes per decision": fmt(r.search.nodes_per_decision, 1),
@@ -254,11 +255,9 @@ export function Study({ data: s }) {
             />
           )}
           <p>
-            {s.review_request?.status ||
-              (r.reviewable
-                ? "Eligible for review"
-                : "Integration withheld")}{" "}
-            · Experimental only
+            {r.failed ? "No valid measurement" : r.speedup
+              ? "Runtime benchmark · Cannot become a player"
+              : s.decision || "Development measurement"}
           </p>
         </>
       )}

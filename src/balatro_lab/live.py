@@ -71,12 +71,24 @@ def snapshot(conn):
     ):
         row = conn.execute(
             """select e.job,e.created from events e join jobs j on e.job=j.id
-            where e.kind=? and """
+            where e.kind=? and not exists(select 1 from events f where f.job=j.id and
+            ((f.kind='study_result' and json_extract(f.payload,'$.failed')=1) or
+            (f.kind='canary' and json_extract(f.payload,'$.rollback')=1)) and e.kind='done') and """
             + records.DEVELOPMENT
             + " order by e.id desc limit 1",
             (kind,),
         ).fetchone()
         state[field] = dict(row) if row else None
+    row = conn.execute(
+        """select t.job,t.created from events t join jobs j on j.id=t.job
+        where t.kind='study_result' and json_extract(t.payload,'$.failed')=1 and """
+        + records.DEVELOPMENT
+        + " order by t.id desc limit 1"
+    ).fetchone()
+    if row and (
+        not state["last_failure"] or row["created"] > state["last_failure"]["created"]
+    ):
+        state["last_failure"] = dict(row)
     return state
 
 

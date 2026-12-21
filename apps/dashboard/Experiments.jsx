@@ -55,6 +55,10 @@ function Comparison({ result: r }) {
             (r.candidate.n - r.better - r.worse) +
             " tied",
           "Changed traces": r.different_traces,
+          "Paired interval": r.delta_ci95?.map(x => r.metric === "won" ? pct(x) : fmt(x)).join(" to ") || "Unavailable",
+          "Decision test": r.test,
+          "Decision p": fmt(r.mean_p ?? r.sign_p,6),
+          "Family adjusted p": fmt(r.multiplicity?.adjusted_p,6),
           "Sign test p": r.sign_p < 0.00001 ? "< 0.00001" : fmt(r.sign_p, 5),
           [r.metric === "won" ? "Win rate change" : "Ante change"]:
             r.metric === "won" ? fmt(r.delta * 100) + " pp" : fmt(r.delta),
@@ -125,7 +129,27 @@ function Detail({ job, live }) {
       <h3>{d.hypothesis || d.direction?.question || title(d.spec.kind)}</h3>
       {d.direction && <p>{d.direction.rationale}</p>}
       {d.error && <p role="alert">{d.error}</p>}
-      {d.study && <Study data={d.study} />}
+      {d.review_error && <small>Model review unavailable. The measured results are preserved.</small>}
+      {d.gates?.gate_plan && <section className="decision-log">
+        <div className="row"><strong>Development decision</strong><b>{d.decision || "Evaluating"}</b></div>
+        <small>Parent {d.parent_model ? "#" + d.parent_model : "reference"} · Pair {d.gates.gate_plan.pair.slice(0,12)}</small>
+        {["feasibility","comparison","confirmation","transfer"].map(name => {
+          const gate = d.gates["gate_"+name];
+          return <div key={name} className="row">
+            <span>{title(name)}</span>
+            <small>{!gate ? "—" : gate.passed ? "Passed" : "Withheld"}
+            {gate?.candidate?.n ? " · " + gate.candidate.n + " pairs" : ""}
+            {gate?.configurations ? " · " + gate.configurations + " cells" : ""}</small>
+          </div>;
+        })}
+        {d.gates.gate_confirmation && <details><summary>Independent confirmation</summary>
+          <Comparison result={d.gates.gate_confirmation}/>
+          <small>Adjusted p · {fmt(d.gates.gate_confirmation.adjusted_p,6)}</small>
+        </details>}
+        {d.gates.gate_transfer && <details><summary>Transfer evidence</summary><pre>{JSON.stringify(d.gates.gate_transfer,null,2)}</pre></details>}
+      </section>}
+      {d.gates?.canary && <p>Post-promotion check · {d.gates.canary.reason}</p>}
+      {d.study && <Study data={{...d.study, spec:d.spec, direction:d.direction, decision:d.decision}} />}
       {d.study?.study_result?.candidate?.n && (
         <Comparison result={d.study.study_result} />
       )}

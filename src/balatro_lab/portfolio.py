@@ -30,46 +30,7 @@ def snapshot(limit=80):
     if type(limit) is not int or not 1 <= limit <= 240:
         raise ValueError("Invalid portfolio history limit")
     with store.read() as conn:
-        rows = conn.execute(
-            """select j.id,j.status,
-            json_extract(d.payload,'$.family') family,
-            json_extract(d.payload,'$.subtrack') subtrack,
-            json_extract(d.payload,'$.stage') stage,
-            json_extract(d.payload,'$.question') question,
-            json_extract(d.payload,'$.hypothesis') hypothesis,
-            json_extract(d.payload,'$.prior_difference') prior_difference,
-            json_extract(r.payload,'$.retain') cycle_retain,
-            json_extract(r.payload,'$.regression') cycle_regression,
-            json_extract(r.payload,'$.metric') metric,
-            json_extract(r.payload,'$.delta') delta,
-            json_extract(r.payload,'$.delta_ci95') delta_ci95,
-            json_extract(r.payload,'$.multiplicity.adjusted_p') adjusted_p,
-            json_extract(r.payload,'$.baseline.wins') baseline_wins,
-            json_extract(r.payload,'$.candidate.wins') candidate_wins,
-            json_extract(r.payload,'$.candidate.n') result_n,
-            json_extract(r.payload,'$.baseline.mean_ante') baseline_ante,
-            json_extract(r.payload,'$.candidate.mean_ante') candidate_ante,
-            json_extract(t.payload,'$.reviewable') study_reviewable,
-            json_extract(t.payload,'$.failed') study_failed,
-            json_extract(t.payload,'$.metric') study_metric,
-            json_extract(t.payload,'$.delta') study_delta,
-            json_extract(t.payload,'$.search.algorithm') algorithm,
-            json_extract(t.payload,'$.search.nodes') nodes,
-            json_extract(t.payload,'$.search.nodes_per_decision') nodes_per_decision,
-            json_extract(t.payload,'$.search.seconds') search_seconds,
-            json_extract(v.payload,'$.conclusion') conclusion,
-            json_extract(v.payload,'$.next_hypothesis') next_hypothesis,
-            (select count(*) from events u where u.job=j.id and u.kind='source_read') source_count,
-            (select payload from events e where e.job=j.id and e.kind='failed' order by e.id desc limit 1) failure_payload
-            from jobs j join events d on d.job=j.id and d.kind='direction'
-            left join events r on r.job=j.id and r.kind='results'
-            left join events t on t.job=j.id and t.kind='study_result'
-            left join events v on v.job=j.id and v.kind in ('finding','study_review')
-            where """
-            + records.DEVELOPMENT
-            + " order by j.id desc limit ?",
-            (limit,),
-        ).fetchall()
+        rows = list(records.outcomes(conn, limit=limit, planned=True))
 
     counts = {
         family: {
@@ -79,6 +40,7 @@ def snapshot(limit=80):
             "measured_positive": 0,
             "measured_regression": 0,
             "uncertain": 0,
+            "runtime": 0,
             "score": 0.0,
             "share": 0.0,
         }
@@ -89,56 +51,19 @@ def snapshot(limit=80):
         family = row["family"] if row["family"] in counts else "novel"
         item = counts[family]
         item["planned"] += 1
-        if row["status"] == "done":
+        if row["status"] == "failed":
+            item["failed"] += 1
+        elif row["status"] == "done":
             item["completed"] += 1
-            if row["cycle_retain"] == 1 or row["study_reviewable"] == 1:
+            if row["effect"] == "improvement":
                 item["measured_positive"] += 1
-            elif row["cycle_regression"] == 1:
+            elif row["effect"] == "regression":
                 item["measured_regression"] += 1
+            elif row["effect"] == "runtime":
+                item["runtime"] += 1
             else:
                 item["uncertain"] += 1
-        elif row["status"] == "failed" or row["study_failed"] == 1:
-            item["failed"] += 1
-        measured = {
-            "metric": row["metric"] or row["study_metric"],
-            "delta": row["delta"] if row["delta"] is not None else row["study_delta"],
-            "delta_ci95": json.loads(row["delta_ci95"])
-            if row["delta_ci95"]
-            else None,
-            "adjusted_p": row["adjusted_p"],
-            "baseline_wins": row["baseline_wins"],
-            "candidate_wins": row["candidate_wins"],
-            "games": row["result_n"],
-            "baseline_mean_ante": row["baseline_ante"],
-            "candidate_mean_ante": row["candidate_ante"],
-            "reviewable": row["study_reviewable"],
-            "algorithm": row["algorithm"],
-            "search_nodes": row["nodes"],
-            "search_nodes_per_decision": row["nodes_per_decision"],
-            "search_seconds": row["search_seconds"],
-        }
-        failure = (
-            records.public_error(json.loads(row["failure_payload"]).get("error", ""))
-            if row["failure_payload"]
-            else None
-        )
-        recent.append(
-            {
-                "job": row["id"],
-                "family": family,
-                "subtrack": row["subtrack"],
-                "stage": row["stage"],
-                "question": row["question"],
-                "hypothesis": row["hypothesis"],
-                "prior_difference": row["prior_difference"],
-                "status": row["status"],
-                "measured": measured,
-                "interpretation": row["conclusion"],
-                "next_hypothesis": row["next_hypothesis"],
-                "sources": row["source_count"],
-                "failure": failure,
-            }
-        )
+        recent.append(row)
 
     evidence_total = sum(
         item["measured_positive"] + item["measured_regression"]
@@ -154,7 +79,9 @@ def snapshot(limit=80):
     # A soft allocation leaves all families available while favoring high-value,
     # uncertain work and preserving exploration after failed directions.
     peak = max(row["score"] for row in counts.values())
-    weights = {key: math.exp((value["score"] - peak) * 2) for key, value in counts.items()}
+    weights = {
+        key: math.exp((value["score"] - peak) * 2) for key, value in counts.items()
+    }
     total = sum(weights.values())
     for key, value in counts.items():
         value["share"] = weights[key] / total
@@ -190,14 +117,17 @@ def adjust_comparison(job, result):
             join events d on d.job=j.id and d.kind='direction'
             where j.id!=? and j.status='done'
             and lower(json_extract(d.payload,'$.family'))=lower(?)
-            and exists(select 1 from events e where e.job=j.id and e.kind in ('results','study_result'))
+            and exists(select 1 from events e where e.job=j.id and e.kind in ('results','study_result')
+              and json_extract(e.payload,'$.metric') in ('won','ante')
+              and json_extract(e.payload,'$.pair') is null
+              and json_extract(e.payload,'$.failed') is not 1)
             and """
             + records.DEVELOPMENT,
             (job, family),
         ).fetchone()[0]
     comparisons = tested + 1
     factor = comparisons * (comparisons + 1)
-    adjusted = min(1.0, float(result["sign_p"]) * factor)
+    adjusted = min(1.0, float(result.get("mean_p", result["sign_p"])) * factor)
     alpha = 0.05 / factor
     return dict(result) | {
         "raw_retain": result["retain"],

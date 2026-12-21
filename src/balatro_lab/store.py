@@ -38,7 +38,8 @@ class TrainingOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     representation: Literal["full", "mechanics"] = "full"
     loss: Literal["imitation", "ranking"] = "imitation"
-    target: Literal["terminal", "progress"] = "terminal"
+    target: Literal["terminal", "progress", "continuation"] = "continuation"
+    inference: Literal["combined", "policy", "value"] = "combined"
 
 
 class Spec(BaseModel):
@@ -56,6 +57,7 @@ class Spec(BaseModel):
     lr: float = Field(0.003, ge=0.00001, le=0.05)
     device: Literal["auto", "cpu", "cuda"] = "auto"
     model: int | None = Field(None, gt=0)
+    scenario: str = Field(default="", max_length=16, pattern="^[a-f0-9]*$")
     priority: int = Field(1, ge=0, le=5)
     after: int | None = Field(None, gt=0)
     delay: int = Field(0, ge=0, le=86400)

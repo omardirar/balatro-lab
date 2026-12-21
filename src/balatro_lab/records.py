@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from typing import get_args
 
 from . import store
@@ -9,7 +10,22 @@ from . import store
 DECKS = get_args(store.Spec.model_fields["deck"].annotation)
 STAKES = ("White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold")
 COHORTS = ("development", "adaptive", "heldout", "qualification")
+GATES = (
+    "gate_plan",
+    "gate_feasibility",
+    "gate_comparison",
+    "gate_confirmation",
+    "gate_transfer",
+    "gate_decision",
+    "activation",
+    "promotion",
+    "rollback",
+    "attribution",
+    "canary",
+)
 SUMMARY_KINDS = (
+    *GATES,
+    "review_error",
     "study_design",
     "study_review",
     "study_result",
@@ -37,6 +53,9 @@ SUMMARY_KINDS = (
     "provenance",
 )
 ACTIVITY_KINDS = (
+    *GATES,
+    "gate_progress",
+    "review_error",
     "study_design",
     "assessment",
     "source_request",
@@ -138,6 +157,14 @@ def summarize(c, job, detail=False):
             decision = "evaluated"
         else:
             decision = "evaluated"
+    host = data.get("gate_decision", {})
+    outcome = result or data.get("study_result", {})
+    if host:
+        decision = data.get("activation", {}).get("status", host.get("reason"))
+    if outcome.get("failed"):
+        decision = "implementation failed"
+    if "withdrawn" in data:
+        decision = "withdrawn"
     info = {
         "id": job["id"],
         "spec": spec,
@@ -161,6 +188,8 @@ def summarize(c, job, detail=False):
         "error": public_error(data["failed"]["error"]) if data.get("failed") else None,
     }
     if detail:
+        info["gates"] = {k: v for k, v in data.items() if k in GATES}
+        info["review_error"] = data.get("review_error")
         if spec["kind"] == "prototype" and group == "development":
             info["study"] = {
                 k: data[k]
@@ -221,8 +250,16 @@ def summarize(c, job, detail=False):
                     },
                 }
                 for row in c.execute(
-                    "select id,payload from events where job=? and kind in ('game','study_game') order by id",
-                    (job["id"],),
+                    """select id,payload from events where job=? and kind in ('game','study_game')
+                    and json_extract(payload,'$.match') is ?
+                    and (?=0 or not exists(select 1 from events t where t.job=? and t.kind='trial_error'))
+                    order by id""",
+                    (
+                        job["id"],
+                        outcome.get("match"),
+                        not outcome.get("match"),
+                        job["id"],
+                    ),
                 )
             ]
             info["seeds"] = protocol.get("seeds", [])
@@ -332,7 +369,7 @@ def event_page(job=None, before=None, limit=20, kind=None, event=None):
     for row in rows[:limit]:
         data = json.loads(row["payload"])
         event_kind = row["kind"]
-        if event_kind in ("prompt", "reply", "process"):
+        if event_kind in ("prompt", "reply", "process", "pair_manifest", "selfplay"):
             data = {"private": True, "digest": data.get("digest")}
         elif event_kind in ("failed", "retry", "paused"):
             data = {**data, "error": public_error(data["error"])}
@@ -350,9 +387,9 @@ def completed(c, objective=None, since=None, development_only=False):
     """Most recent complete result per run. Never pool adaptive data across policies."""
     where = [
         "j.status='done'",
-        "json_extract(j.spec,'$.kind')!='prototype'",
-        "e.kind='results'",
-        "e.id=(select max(id) from events where job=j.id and kind='results')",
+        """((e.kind='results' and json_extract(j.spec,'$.kind')!='prototype')
+          or (e.kind='study_result' and json_extract(j.spec,'$.kind')='prototype'))""",
+        "e.id=(select max(id) from events where job=j.id and kind=e.kind)",
     ]
     args = []
     if development_only:
@@ -363,13 +400,29 @@ def completed(c, objective=None, since=None, development_only=False):
     if since is not None:
         where.append("e.created>=?")
         args.append(since)
-    query = """select j.id,j.spec,e.payload,e.created,
-           (select payload from events where job=j.id and kind='protocol' order by id desc limit 1) protocol
+    query = """select j.id,j.spec,e.payload,e.created,e.kind,
+           exists(select 1 from events where job=j.id and kind='promotion') promoted,
+           (select payload from events where job=j.id and kind in ('protocol','study_protocol') order by id desc limit 1) protocol
            from events e join jobs j on j.id=e.job where """
     for row in c.execute(query + " and ".join(where) + " order by e.id desc", args):
         spec = json.loads(row["spec"])
         protocol = json.loads(row["protocol"] or "{}")
         result = json.loads(row["payload"])
+        if row["kind"] == "study_result":
+            if (
+                spec["kind"] != "prototype"
+                or result.get("failed")
+                or result.get("metric") not in ("won", "ante")
+            ):
+                continue
+            if protocol.get("split") not in ("development", "development_replication"):
+                continue
+            if (
+                not isinstance(result.get("candidate"), dict)
+                or "win_rate" not in result["candidate"]
+            ):
+                continue
+            protocol["split"] = result["split"] = "development"
         if protocol.get("split") != result.get("split") or result.get("split") not in (
             "heldout",
             "development",
@@ -403,7 +456,7 @@ def completed(c, objective=None, since=None, development_only=False):
             "direction": "regression"
             if result["regression"]
             else "improvement"
-            if result["retain"]
+            if result.get("retain") or row["promoted"]
             else "inconclusive",
         }
 
@@ -417,6 +470,14 @@ def matrix(group, objective):
         for event in store.events(incumbent["job"], "transfer", 120):
             item = event["payload"]
             screened[item["deck"], item["stake"]] = item["results"]["candidate"]
+        if incumbent.get("id"):
+            with store.read() as conn:
+                for row in conn.execute(
+                    "select payload from events where job=? and kind glob 'screen_*'",
+                    (incumbent["job"],),
+                ):
+                    item = json.loads(row[0])
+                    screened[item["deck"], item["stake"]] = item["results"]["candidate"]
     cells = {}
     trends = {}
     with store.read() as c:
@@ -463,12 +524,156 @@ def weakest(rows, n=5):
     )[:n]
 
 
+def outcomes(c, *, since=0, limit=100, planned=False):
+    """One host interpretation for both kinds of development experiment."""
+    conditions = " and d.id is not null" if planned else ""
+    rows = c.execute(
+        """select j.id,j.status,j.created,d.payload direction,r.payload result,
+        v.payload review, a.payload activation,g.payload gate,w.id withdrawn,
+        f.payload failure,b.payload confirmation,
+        (select count(*) from events u where u.job=j.id and u.kind='source_read') sources,
+        (select sum(json_extract(u.payload,'$.seconds')) from events u where u.job=j.id and u.kind='usage') seconds
+        from jobs j left join events d on d.job=j.id and d.kind='direction'
+        left join events r on r.job=j.id and r.kind in ('study_result','results')
+        left join events v on v.job=j.id and v.kind in ('finding','study_review')
+        left join events a on a.job=j.id and a.kind='activation'
+        left join events g on g.job=j.id and g.kind='gate_decision'
+        left join events w on w.job=j.id and w.kind='withdrawn'
+        left join events f on f.job=j.id and f.kind='failed'
+        left join events b on b.job=j.id and b.kind='gate_confirmation'
+        where json_extract(j.spec,'$.kind') in ('prototype','cycle','train','benchmark')
+        and coalesce((select max(created) from events where job=j.id and kind in ('done','failed')),j.created)>=?
+        and """
+        + DEVELOPMENT
+        + conditions
+        + " order by j.id desc limit ?",
+        (since, limit),
+    )
+    for row in rows:
+        r, d, v, a, g, b, f = [
+            json.loads(row[key] or "{}")
+            for key in (
+                "result",
+                "direction",
+                "review",
+                "activation",
+                "gate",
+                "confirmation",
+                "failure",
+            )
+        ]
+        status = row["status"]
+        failed = status == "failed" or bool(r.get("failed"))
+        runtime = bool(r.get("speedup"))
+        state = "failed" if failed else status
+        effect = "unmeasured"
+        lifecycle = (
+            "withdrawn" if row["withdrawn"] else a.get("status", g.get("reason"))
+        )
+        if state == "done":
+            effect = (
+                "runtime"
+                if runtime
+                else "regression"
+                if r.get("regression")
+                else "improvement"
+                if (lifecycle == "promoted" or r.get("retain"))
+                else "uncertain"
+            )
+        measured = {
+            k: r.get(k)
+            for k in (
+                "metric",
+                "delta",
+                "delta_ci95",
+                "reviewable",
+                "speedup",
+                "sign_p",
+                "different_traces",
+            )
+        }
+        for side in ("baseline", "candidate"):
+            arm = r.get(side)
+            if isinstance(arm, dict):
+                measured[side + "_wins"] = arm.get("wins")
+                measured[side + "_mean_ante"] = arm.get("mean_ante")
+                measured["games"] = arm.get("n")
+        search = r.get("search", {})
+        measured.update(
+            algorithm=search.get("algorithm"),
+            search_nodes=search.get("nodes"),
+            search_nodes_per_decision=search.get("nodes_per_decision"),
+            search_seconds=search.get("seconds"),
+            adjusted_p=r.get("multiplicity", {}).get("adjusted_p"),
+            confirmation_delta=b.get("delta"),
+            confirmation_adjusted_p=b.get("adjusted_p"),
+        )
+        if failed:
+            measured = {}
+        yield {
+            "job": row["id"],
+            "status": state,
+            "process": status,
+            "effect": effect,
+            "lifecycle": lifecycle,
+            "measured": measured,
+            "seconds": row["seconds"],
+            "sources": row["sources"],
+            "failure": public_error(
+                f.get("error") or "Implementation attempts exhausted"
+            )
+            if failed
+            else None,
+            "interpretation": v.get("conclusion"),
+            "next_hypothesis": v.get("next_hypothesis"),
+            **{
+                k: d.get(k)
+                for k in (
+                    "family",
+                    "stage",
+                    "subtrack",
+                    "question",
+                    "hypothesis",
+                    "prior_difference",
+                )
+            },
+        }
+
+
+def recap(c, since):
+    from .incumbent import policy
+
+    items = list(outcomes(c, since=since, limit=-1))
+    measured = [
+        r for r in items if r["status"] == "done" and r["measured"].get("metric")
+    ]
+    return {
+        "auto": policy(c),
+        "attempted": len(items),
+        "measured": len(measured),
+        "failed": sum(r["status"] == "failed" for r in items),
+        "runtime": sum(r["effect"] == "runtime" for r in items),
+        "promotions": sum(r["lifecycle"] == "promoted" for r in items),
+        "hours": round(sum(r["seconds"] or 0 for r in items) / 3600, 2),
+        "latest": next((r for r in items if r["status"] in ("done", "failed")), None),
+        "last_change": next(
+            (
+                dict(r)
+                for r in c.execute("""select job,kind,created from events
+                  where kind in ('promotion','rollback','withdrawn') order by id desc limit 1""")
+            ),
+            None,
+        ),
+    }
+
+
 def overview():
     from .autonomy import session
     from .incumbent import selected
 
     with store.read() as c:
         research = session(c)
+        summary = recap(c, time.time() - 86400)
         schedule = c.execute("select schedule from control where id=1").fetchone()[0]
         last = c.execute(
             "select payload from events where kind='schedule' and payload!='{}' order by id desc limit 1"
@@ -482,7 +687,9 @@ def overview():
         incumbent = c.execute(
             """select j.id,e.payload from events e join jobs j on e.job=j.id
             where e.kind='finding' and j.status='done' and json_extract(j.spec,'$.kind')='cycle'
-            and json_extract(e.payload,'$.retained') and """
+            and json_extract(e.payload,'$.retained')
+            and not exists (select 1 from events w where w.job=j.id and w.kind='withdrawn')
+            and """
             + DEVELOPMENT
             + " order by e.id desc limit 1"
         ).fetchone()
@@ -494,6 +701,7 @@ def overview():
         ]
     return {
         "research": research,
+        "recap": summary,
         "universal_incumbents": {
             objective: selected(objective) for objective in ("gold", "endless")
         },

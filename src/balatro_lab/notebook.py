@@ -259,7 +259,7 @@ def note_for(trial):
             "worked": None,
             "failed": trial["error"]
             or ("Failed correctness checks" if measured.get("failed") else None),
-            "learned": "Technical screening only. The incumbent remains unchanged.",
+            "learned": trial.get("decision") or "No activation decision.",
             "interpretation": review.get("conclusion"),
             "next": review.get("next_hypothesis"),
             "epochs": None,
@@ -284,11 +284,13 @@ def note_for(trial):
             f"{n} paired seeds. The candidate was better on {result['better']}, worse on {result['worse']} and tied on {tied}. "
             f"The primary paired difference was {result['delta']:+.4g}."
         )
-        if trial["decision"] == "retained":
+        if trial["decision"] in ("retained", "promoted"):
             worked = "The candidate cleared the paired development gate."
             failed = "Independent qualification is still required."
         elif trial["protocol"].get("replication"):
             failed = "Replication records a new measurement. It does not change the incumbent."
+        elif trial.get("gates", {}).get("gate_decision"):
+            failed = trial["decision"]
         elif result.get("local_retain"):
             failed = (
                 "The candidate had a negative cell in the universal transfer screen."
@@ -297,7 +299,7 @@ def note_for(trial):
             failed = "The candidate did not change any action tapes."
         learning = (
             "The paired result supports a development improvement."
-            if result["retain"]
+            if result["retain"] or trial["decision"] == "promoted"
             else "The candidate regressed on the paired development measure."
             if result["regression"]
             else "This sample is inconclusive about superiority."
@@ -496,7 +498,11 @@ def make_digest(*, manual=False):
             + records.DEVELOPMENT,
             (since,),
         ).fetchall()
-        failures = sorted({r["job"] for r in events if r["kind"] == "failed"})
+        outcomes = list(records.outcomes(c, since=since, limit=-1))
+        failures = sorted(
+            {r["job"] for r in events if r["kind"] == "failed"}
+            | {r["job"] for r in outcomes if r["status"] == "failed"}
+        )
         session = c.execute(
             "select mode,phase,plan from research_session where id=1"
         ).fetchone()
@@ -524,7 +530,13 @@ def make_digest(*, manual=False):
         "manual": manual,
         "counts": dict(counts),
         "failures": failures,
-        "runs": len(completed),
+        "runs": sum(
+            r["status"] == "done" and bool(r["measured"].get("metric"))
+            for r in outcomes
+        ),
+        "attempted": len(outcomes),
+        "runtime": sum(r["effect"] == "runtime" for r in outcomes),
+        "promoted": [r["job"] for r in outcomes if r["lifecycle"] == "promoted"],
         "changes": completed[:20],
         "weakest": records.weakest(completed),
         "supported": [r["job"] for r in completed if r["direction"] == "improvement"],

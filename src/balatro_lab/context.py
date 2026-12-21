@@ -90,4 +90,5 @@ class Context:
         ]
 
 
-FEATURES = 49
+# 49 legacy fields plus selected and kept card histograms, action and build data.
+FEATURES = 49 + 2 * (13 + 4 + 2) + 12 + 8 + 7

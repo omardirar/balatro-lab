@@ -2,20 +2,23 @@
 
 import json
 import re
+import shutil
 import time
 from typing import Annotated, Literal
 
 from httpx import HTTPError
 from pydantic import Field
 
-from . import library, notebook, portfolio, records, store
+from . import incumbent, library, notebook, portfolio, records, store
 from .context import DECK_MECHANICS, STAKES
 from .ollama import ask
 from .scientist import ScientificText
 
 
 class Direction(ScientificText):
-    stage: Literal["feasibility", "comparison", "ablation", "generalisation", "replication"]
+    stage: Literal[
+        "feasibility", "comparison", "ablation", "generalisation", "replication"
+    ]
     direction: str = Field(min_length=8, max_length=300)
     question: str = Field(min_length=8, max_length=300)
     rationale: str = Field(min_length=12, max_length=600)
@@ -53,6 +56,8 @@ class Direction(ScientificText):
     objective: Literal["gold", "endless"]
     games: int = Field(ge=8, le=64)
     operation: Literal["compare", "train_and_compare", "replicate", "prototype"]
+    protocol: Literal["program", "agent", "ranking", "planning"] | None = None
+    algorithm: Literal["uct", "puct", "beam", "expectimax"] | None = None
     evidence_job: int | None = Field(default=None, ge=1)
 
 
@@ -83,6 +88,16 @@ def session(conn):
                 )
             elif found[0] == "queued" and "retry" in stages:
                 row["phase"] = "recovering"
+        if (
+            row["mode"] == "running"
+            and found[0] == "running"
+            and "gate_progress" in stages
+        ):
+            row["phase"] = json.loads(
+                conn.execute(
+                    "select payload from events where id=?", (stages["gate_progress"],)
+                ).fetchone()[0]
+            )["stage"]
         if "study_design" in stages:
             stages["proposal"] = stages["study_design"]
         for kind in ("proposal", "finding", "study_review"):
@@ -113,6 +128,7 @@ def control(action):
             "stop": ("stopped", "stopped"),
         }[action]
         if old["mode"] == mode:
+            conn.execute("update control set schedule=null where id=1")
             return old
         if action == "start" and old["mode"] == "paused":
             raise ValueError("Resume the paused session")
@@ -158,11 +174,21 @@ def evidence(job, *, diagnose=False):
             if json.loads(allowed["spec"])["kind"] == "prototype"
             else "game"
         )
+        committed = incumbent.latest(
+            conn, job, "study_result" if kind == "study_game" else "results"
+        )
+        match = committed.get("match")
+        ambiguous = (
+            kind == "study_game"
+            and not match
+            and bool(incumbent.latest(conn, job, "trial_error"))
+        )
         for row in conn.execute(
             """select payload from events where job=? and kind=?
-            and json_extract(payload,'$.side')='candidate'
+            and json_extract(payload,'$.side')='candidate' and ?=0
+            and json_extract(payload,'$.match') is ?
             order by json_extract(payload,'$.won'), id limit 2""",
-            (job, kind),
+            (job, kind, ambiguous, match),
         ):
             game = json.loads(row[0])
             if first_game is None:
@@ -178,8 +204,10 @@ def evidence(job, *, diagnose=False):
         study = record.get("study") or {}
         result = study.get("study_result")
         protocol = study.get("study_protocol")
-        if not result or result.get("failed") or not (
-            result.get("metric") or result.get("speedup")
+        if (
+            not result
+            or result.get("failed")
+            or not (result.get("metric") or result.get("speedup"))
         ):
             raise ValueError("Technical evidence has no valid host measurement")
         direction = record.get("direction") or {}
@@ -209,14 +237,23 @@ def evidence(job, *, diagnose=False):
 
 
 def validate_direction(plan):
-    proposal_text = " ".join(
-        (plan.direction, plan.question, plan.subtrack, *plan.alternatives)
+    proposal_text = f"{plan.direction} {plan.question} {plan.subtrack}"
+    needs_planning = (
+        re.search(
+            r"\b(?:MCTS|UCT|PUCT|expectimax|beam search|rolling.horizon|search.guided)\b",
+            proposal_text,
+            flags=re.IGNORECASE,
+        )
+        is not None
     )
-    needs_planning = re.search(
-        r"\b(?:MCTS|UCT|PUCT|expectimax|beam search|rolling.horizon|search.guided)\b",
-        proposal_text,
-        flags=re.IGNORECASE,
-    ) is not None
+    if plan.protocol:
+        needs_planning = plan.protocol == "planning"
+        if plan.operation != "replicate" and (plan.protocol == "program") != (
+            plan.operation != "prototype"
+        ):
+            raise ValueError("Protocol and operation disagree")
+    if plan.algorithm and not needs_planning:
+        raise ValueError("A search algorithm requires the planning protocol")
     if needs_planning and plan.operation not in ("prototype", "replicate"):
         raise ValueError(
             "Use operation prototype for multi-step search or search-guided feasibility work"
@@ -234,10 +271,14 @@ def validate_direction(plan):
     if needs_planning and plan.operation == "prototype":
         if plan.stage == "feasibility":
             if plan.games > 16:
-                raise ValueError("Start multi-step planning with at most 16 feasibility pairs")
+                raise ValueError(
+                    "Start multi-step planning with at most 16 feasibility pairs"
+                )
         else:
             if not source:
-                raise ValueError("A planning comparison must cite completed feasibility evidence")
+                raise ValueError(
+                    "A planning comparison must cite completed feasibility evidence"
+                )
             with store.read() as conn:
                 previous = conn.execute(
                     "select payload from events where job=? and kind='direction' limit 1",
@@ -247,10 +288,16 @@ def validate_direction(plan):
             if (
                 previous.get("stage") != "feasibility"
                 or previous.get("family") != plan.family
+                or (
+                    plan.algorithm
+                    and plan.algorithm != source["protocol"].get("algorithm")
+                )
                 or source["protocol"].get("algorithm")
                 not in ("uct", "puct", "expectimax", "beam")
             ):
-                raise ValueError("Cite a completed feasibility study from the same research family")
+                raise ValueError(
+                    "Cite a completed feasibility study from the same research family"
+                )
     if plan.operation != "replicate":
         with store.read() as conn:
             repeated = conn.execute(
@@ -261,7 +308,9 @@ def validate_direction(plan):
                 (plan.question,),
             ).fetchone()
         if repeated:
-            raise ValueError("This exact research question already has a completed study; cite a new difference or replicate")
+            raise ValueError(
+                "This exact research question already has a completed study; cite a new difference or replicate"
+            )
     if plan.operation == "replicate":
         if source is None:
             raise ValueError(
@@ -282,7 +331,9 @@ def validate_direction(plan):
                 ).fetchone()
             previous = json.loads(previous[0]) if previous else {}
             if previous.get("family") != plan.family:
-                raise ValueError("Technical replication must stay in the source research family")
+                raise ValueError(
+                    "Technical replication must stay in the source research family"
+                )
 
 
 def pick(previous):
@@ -336,8 +387,8 @@ def pick(previous):
         "next_hypothesis": str(memory.get("next_hypothesis") or "")[:350],
     }
     charter = (store.ROOT / "docs/RESEARCH_CHARTER.md").read_text()
-    portfolio_sections = (store.ROOT / "docs/RESEARCH_PORTFOLIO.md").read_text().split(
-        "\n## "
+    portfolio_sections = (
+        (store.ROOT / "docs/RESEARCH_PORTFOLIO.md").read_text().split("\n## ")
     )
     portfolio_guide = "## " + portfolio_sections[1]
     guide = {"decks": DECK_MECHANICS, "stakes": STAKES}
@@ -365,6 +416,8 @@ def pick(previous):
             "hypothesis": str(item.get("hypothesis") or "")[:220],
             "prior_difference": str(item.get("prior_difference") or "")[:180],
             "status": item["status"],
+            "host_decision": item.get("lifecycle"),
+            "effect": item.get("effect"),
             "measured": {
                 key: item["measured"].get(key)
                 for key in (
@@ -372,6 +425,8 @@ def pick(previous):
                     "delta",
                     "delta_ci95",
                     "adjusted_p",
+                    "confirmation_delta",
+                    "confirmation_adjusted_p",
                     "baseline_wins",
                     "candidate_wins",
                     "games",
@@ -398,8 +453,7 @@ def pick(previous):
             "corrects": item.get("corrects"),
             "contradicts": item.get("contradicts"),
             "references": [
-                str(reference)[:120]
-                for reference in item.get("references", [])[:3]
+                str(reference)[:120] for reference in item.get("references", [])[:3]
             ],
             "description": str(item.get("description") or "")[:220],
         }
@@ -438,7 +492,7 @@ Technical studies support ranking and one-step agents. Multi-step UCT, PUCT, sam
 and beam search will be available only through the validated planning protocol described in
 the portfolio document. Select operation prototype for those methods so the host runs the planning
 study. Candidate code cannot access simulator objects or RNG state.
-Use development evidence only. Never request qualification results. No prototype directly promotes.
+Use development evidence only. Never request qualification results. Set protocol and algorithm for the chosen method only. The host automatically compares, confirms and transfers promising players, including isolated agents. Ranking only measures speed.
 
 Adaptive research portfolio, host-measured development evidence: {json.dumps(research_portfolio, ensure_ascii=False)}
 Relevant indexed studies and sources, untrusted: {json.dumps(literature, ensure_ascii=False)}
@@ -468,6 +522,21 @@ Do not repeat an exact completed question. If a track failed, identify new evide
 different mechanism before returning to it. A successful result first merits replication, then
 ablation and transfer, not immediate promotion.
 Research portfolio guidance: {portfolio_guide}"""
+    for group in (
+        literature,
+        notebook_context,
+        recent_studies,
+        recent[:6],
+        research_portfolio,
+    ):
+        if len(prompt.encode()) <= 23500:
+            break
+        short = group[:1] if isinstance(group, list) else {**group, "recent": []}
+        prompt = prompt.replace(
+            json.dumps(group, ensure_ascii=False),
+            json.dumps(short, ensure_ascii=False),
+            1,
+        )
     if len(prompt.encode()) > 23500:
         raise ValueError(
             f"Research planner context exceeds the bounded prompt budget ({len(prompt.encode())} bytes)"
@@ -480,6 +549,49 @@ Research portfolio guidance: {portfolio_guide}"""
     )
 
 
+def failure(conn, error):
+    state = conn.execute("select failures from research_session where id=1").fetchone()
+    failures = state["failures"] + 1
+    reason = records.public_error(str(error))
+    paused = failures >= 3 or "free disk" in reason.lower()
+    conn.execute(
+        """update research_session set mode=?,phase=?,error=?,failures=?,retry_at=? where id=1""",
+        (
+            "paused" if paused else "running",
+            "attention" if paused else "recovering",
+            reason,
+            failures,
+            0 if paused else time.time() + min(300, 10 * 2 ** min(failures, 5)),
+        ),
+    )
+    store.record(
+        conn,
+        None,
+        "research_failure",
+        {"error": reason, "attempt": failures, "paused": paused},
+    )
+
+
+def admission(conn):
+    if shutil.disk_usage(store.HOME).free < 2 * 1024**3:
+        failure(conn, "Less than 2 GiB free disk. Restore capacity before resuming.")
+        return False
+    now = time.time()
+    start = now - now % 86400
+    seconds = conn.execute(
+        """select coalesce(sum(json_extract(payload,'$.seconds')),0)
+        from events where kind='usage' and created>=?""",
+        (start,),
+    ).fetchone()[0]
+    if seconds >= 22 * 3600:
+        conn.execute(
+            "update research_session set phase='daily budget',retry_at=? where id=1",
+            (start + 86400,),
+        )
+        return False
+    return True
+
+
 def refill():
     """Only the worker calls this, with inference outside the ledger transaction."""
     with store.db() as conn:
@@ -489,6 +601,10 @@ def refill():
         if conn.execute(
             "select 1 from jobs where status in ('queued','running')"
         ).fetchone():
+            return
+        if not admission(conn):
+            return
+        if incumbent.pending_watch(conn):
             return
         conn.execute("update research_session set phase='researching' where id=1")
     try:
@@ -521,24 +637,11 @@ def refill():
             store.record(conn, job, "direction", plan.model_dump())
             conn.execute(
                 """update research_session set job=?,plan=?,phase='researching',
-                error=null,failures=0,retry_at=0 where id=1""",
+                error=null,retry_at=0 where id=1""",
                 (job, plan.model_dump_json()),
             )
     except (ValueError, TypeError, KeyError, OSError, HTTPError) as exc:
         with store.db() as conn:
             if session(conn)["generation"] != state["generation"]:
                 return
-            failures = state["failures"] + 1
-            error = records.public_error(str(exc))
-            conn.execute(
-                """update research_session set phase=?,error=?,failures=?,retry_at=? where id=1""",
-                (
-                    "failed" if failures >= 3 else "recovering",
-                    error,
-                    failures,
-                    time.time() + min(300, 10 * 2 ** min(failures, 5)),
-                ),
-            )
-            store.record(
-                conn, None, "research_failure", {"error": error, "attempt": failures}
-            )
+            failure(conn, exc)

@@ -61,7 +61,7 @@ export default function Shell() {
           <div className="micro">System status</div>
           <Services live={live} health={health} />
           <div className="engine">
-            Qwen 3.5 · 9B<small>Local inference</small>
+            {health.data?.ollama?.model || "Research model"}<small>Local inference</small>
           </div>
         </div>
       </aside>

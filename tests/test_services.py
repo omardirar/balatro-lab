@@ -117,6 +117,8 @@ def test_unit_layout():
 
 
 def test_install_restarts_private_relays_for_code_deploy(monkeypatch, tmp_path):
+    monkeypatch.setattr(services, "DATA", tmp_path)
+    (tmp_path / "research.db").touch()
     units = tmp_path / "units"
     units.mkdir()
     monkeypatch.setattr(services, "UNITS", units)
