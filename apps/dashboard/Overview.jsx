@@ -32,7 +32,7 @@ export default function Overview({ live, health }) {
               ? pct(latest.measured.confirmation_delta) + " win-rate change" : latest.measured.confirmation_delta.toFixed(2) + " ante change"}</small>}</>}
           {recap.last_change && <div className="row"><Link job={recap.last_change.job}>{recap.last_change.kind}</Link>
             <small>{date(recap.last_change.created)}</small></div>}
-          <small>{recap.runtime} timing studies · {recap.attempted} jobs in this period</small>
+          <small>{recap.runtime} timing studies · {recap.rollbacks} rollbacks · {recap.attempted} jobs</small>
         </Panel>}
         {error && <p role="alert">{error}</p>}
         <Panel

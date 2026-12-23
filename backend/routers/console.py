@@ -126,6 +126,9 @@ def inference_status(interval):
             info["digest"] = ollama.model_digest(client, info["model"])
             info["available"] = True
             active = ollama.response(client, "/api/ps").get("models", [])
+            info["resident"] = [
+                r["name"] for r in active if r.get("name") in ollama.MODELS
+            ]
             match = next((r for r in active if r.get("name") == info["model"]), None)
             info["loaded"] = match is not None
             if match:

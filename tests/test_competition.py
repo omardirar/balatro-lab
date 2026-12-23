@@ -299,3 +299,129 @@ def test_unique_stage_and_cell_blocks():
                     assert not seen.intersection(values)
                     assert all(len(v) == 8 and v.startswith("X") for v in values)
                     seen.update(values)
+
+
+def test_isolated_parent_survives_both_evaluation_adapters(ledger, monkeypatch):
+    from balatro_lab import evaluate, prototypes, records
+
+    active = candidate("prototype", 0)
+    called = []
+
+    def row(cfg, seed, win):
+        return {
+            "seed": seed,
+            "deck": cfg.deck,
+            "stake": cfg.stake,
+            "actions": [["SelectBlind"]],
+            "won": win,
+            "peak": 12,
+            "ante": 8 if win else 1,
+            "build": [],
+            "total": 500,
+            "steps": 1,
+            "cash": [],
+        }
+
+    def sandbox(cfg, seed, player, scenario):
+        called.append((player["id"], seed, scenario))
+        return row(cfg, seed, False), 0.1, None
+
+    def verified(spec, items):
+        for cfg, seed, *_ in items:
+            called.append(("program", seed, cfg.scenario))
+            yield row(cfg, seed, True), None
+
+    monkeypatch.setattr(prototypes, "play_isolated", sandbox)
+    monkeypatch.setattr(evaluate, "batch", verified)
+    job, sp = begin("prototype")
+    r = prototypes.agents(job, sp, active["implementation"])
+    assert r["candidate"]["wins"] == 0
+    assert len(records.detail(job)["games"]) == 2 * sp.games
+    store.log(job, "study_result", **r)
+    done(job, sp)
+    assert lab.research_parent(job, "gold", "agent") == active
+    with pytest.raises(ValueError, match="Incompatible"):
+        lab.research_parent(job, "gold", "program")
+    parent = {
+        "job": job,
+        "kind": "agent",
+        "id": active["id"],
+        "program": None,
+        "model": None,
+    }
+    job, sp = begin("cycle")
+    with store.db() as c:
+        store.record(c, job, "incumbent", parent)
+    called.clear()
+    r = evaluate.evaluate(job, sp, Program(), Program(reserve=4))
+    assert r["candidate"]["wins"] == 8 and r["baseline"]["wins"] == 0
+    assert all(k == active["id"] for k, *_ in called[:8])
+    assert [v[1:] for v in called[:8]] == [v[1:] for v in called[8:]]
+    assert records.detail(job)["protocol"]["baseline_kind"] == "agent"
+
+
+def test_bounded_continuations_do_not_spend_retry_budget(ledger):
+    job, sp = begin("cycle")
+    for i in range(5):
+        with store.db() as c:
+            assert not worker.continue_stage(c, job)
+            store.record(c, job, "validation_game", {"checkpoint": i})
+            assert worker.continue_stage(c, job)
+        assert store.claim()[0] == job
+    store.log(job, "validation_game", checkpoint=6)
+    with store.db() as c:
+        assert not worker.continue_stage(c, job)
+    store.recover()
+    with store.db() as c:
+        c.execute("update jobs set due=0")
+    assert store.claim()[0] == job
+    store.recover()
+    with store.read() as c:
+        assert autonomy.session(c)["failures"] == 1
+    assert len(store.events(job, "retry")) == sp.retries
+
+
+def test_transfer_mixed_losses_are_rechecked_and_held(ledger, monkeypatch):
+    job, sp = begin("cycle")
+    base = lab.builtin("gold")
+    trial = candidate("cycle", 0)
+    pair = {"id": "ab", "baseline": base, "candidate": trial}
+    synthetic(monkeypatch, trial["id"])
+    orig = lab.play_side
+
+    def uncertain(spec, player, items, scenarios):
+        for r, sec, s in orig(spec, player, items, scenarios):
+            # Balanced gains and losses in one non-Gold cell.
+            if r["deck"] == "red" and r["stake"] == 1:
+                r["won"] = r["won"] ^ (int(r["seed"], 36) % 2 == 0)
+            yield r, sec, s
+
+    monkeypatch.setattr(lab, "play_side", uncertain)
+    result = lab.transfer(job, sp, pair, {"transfer": 4, "recheck": 16, "margin": 0.1})
+    assert result["rechecked"] == 16 and len(result["gold_by_deck"]) == 15
+    assert result["unresolved_cells"][0][:2] == ["red", 1]
+    assert not result["passed"]
+
+
+def test_forecast_cannot_override_confirmation():
+    pilot = {
+        "metric": "won",
+        "better": 32,
+        "worse": 0,
+        "candidate": {"n": 32},
+        "timing": {"baseline": 2, "candidate": 3},
+    }
+    plan = {"confirmation": 128, "minimum": 0.02}
+    assert lab.forecast(pilot, plan, {"alpha": 0.025})["estimated_pass"] == 1
+    result = lab.forecast(pilot | {"better": 0}, plan, {"alpha": 0.025})
+    assert result["estimated_pass"] == 0 and result["arm_seconds"] == 640
+
+
+def test_trial_audit_rejects_wrong_ledger_and_final_records(ledger):
+    from balatro_lab import acceptance
+
+    with pytest.raises(RuntimeError, match="separate"):
+        acceptance.require_probe()
+    store.submit(store.Spec(kind="final", games=128))
+    with store.read() as c, pytest.raises(RuntimeError, match="qualification"):
+        acceptance.audit(c)

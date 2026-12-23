@@ -81,7 +81,8 @@ def snapshot(conn):
         state[field] = dict(row) if row else None
     row = conn.execute(
         """select t.job,t.created from events t join jobs j on j.id=t.job
-        where t.kind='study_result' and json_extract(t.payload,'$.failed')=1 and """
+        where ((t.kind='study_result' and json_extract(t.payload,'$.failed')=1)
+             or t.kind='rollback') and """
         + records.DEVELOPMENT
         + " order by t.id desc limit 1"
     ).fetchone()

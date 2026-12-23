@@ -240,10 +240,12 @@ def note_for(trial):
         review = study.get("study_review", {})
         plan = trial.get("direction") or {}
         outcome = "No valid benchmark."
-        if measured.get("speedup"):
+        if measured.get("speedup") and "positions" in measured:
             outcome = f"Median batch times on {measured['positions']} openings were {measured['baseline']} ns for baseline and {measured['candidate']} ns for candidate."
-        elif measured.get("metric"):
-            outcome = f"Paired {measured['metric']} difference {measured['delta']:+.4g} with sign test p = {measured['sign_p']:.4g}."
+        elif measured.get("speedup"):
+            outcome = f"Measured runtime speedup of {measured['speedup']:.3g}x."
+        elif measured.get("metric") in ("won", "ante") and not measured.get("failed"):
+            outcome = f"Paired {measured['metric']} difference {measured['delta']:+.4g} with {measured.get('test', 'sign')} test p = {measured.get('mean_p', measured['sign_p']):.4g}."
         return {
             "question": plan.get("question"),
             "motivation": plan.get("rationale"),
@@ -252,7 +254,7 @@ def note_for(trial):
             "stake": spec["stake"],
             "objective": spec["objective"],
             "setup": study.get("study_protocol"),
-            "status": trial["status"],
+            "status": "failed" if measured.get("failed") else trial["status"],
             "results": None,
             "decision": trial["decision"],
             "outcome": outcome,
@@ -494,7 +496,7 @@ def make_digest(*, manual=False):
         completed = list(records.completed(c, since=since, development_only=True))
         events = c.execute(
             """select e.kind,e.job from events e join jobs j on e.job=j.id
-            where e.created>=? and e.kind in ('failed','retry','checkpoint','model','cancelled','done') and """
+            where e.created>=? and e.kind in ('failed','retry','checkpoint','model','cancelled','done','promotion','rollback','withdrawn') and """
             + records.DEVELOPMENT,
             (since,),
         ).fetchall()
@@ -536,7 +538,8 @@ def make_digest(*, manual=False):
         ),
         "attempted": len(outcomes),
         "runtime": sum(r["effect"] == "runtime" for r in outcomes),
-        "promoted": [r["job"] for r in outcomes if r["lifecycle"] == "promoted"],
+        "promoted": [e["job"] for e in events if e["kind"] == "promotion"],
+        "rolled_back": [e["job"] for e in events if e["kind"] == "rollback"],
         "changes": completed[:20],
         "weakest": records.weakest(completed),
         "supported": [r["job"] for r in completed if r["direction"] == "improvement"],

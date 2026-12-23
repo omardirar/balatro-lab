@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import math
 import statistics
 import sys
 import time
@@ -159,8 +160,18 @@ def prior(job, objective):
     with store.read() as conn:
         pair = incumbent.latest(conn, job, "pair_manifest")
         row = conn.execute("select spec,status from jobs where id=?", (job,)).fetchone()
+        measured = incumbent.latest(
+            conn,
+            job,
+            "study_result"
+            if row and json.loads(row["spec"])["kind"] == "prototype"
+            else "results",
+        )
     if (
         not pair
+        or not row
+        or measured.get("pair") != pair["id"]
+        or measured.get("failed")
         or row["status"] != "done"
         or json.loads(row["spec"])["kind"] == "final"
     ):
@@ -170,6 +181,22 @@ def prior(job, objective):
     if pair["id"] != digest([pair[s]["id"] for s in ("baseline", "candidate")]):
         raise ValueError("Invalid frozen pair")
     return pair
+
+
+def research_parent(job, objective, kind):
+    """A challenger may inform a descendant but never replaces the comparison baseline."""
+    from . import records
+
+    with store.read() as c:
+        row = c.execute(
+            "select 1 from jobs j where j.id=? and " + records.DEVELOPMENT, (job,)
+        ).fetchone()
+        if not row or incumbent.latest(c, job, "withdrawn"):
+            raise ValueError("Ineligible experimental parent")
+    player = prior(job, objective)["candidate"]
+    if player["kind"] != kind:
+        raise ValueError("Incompatible experimental parent")
+    return player
 
 
 def resolve(parent, objective):
@@ -362,6 +389,41 @@ def measure(rows, objective, pair):
             "candidate": statistics.mean(times[1]),
         },
     )
+    changes = []
+    for a, b in zip(base, trial, strict=True):
+        divergence = next(
+            (
+                i
+                for i, (x, y) in enumerate(
+                    zip(a["actions"], b["actions"], strict=False)
+                )
+                if x != y
+            ),
+            None,
+        )
+        if divergence is not None:
+            changes.append(
+                {
+                    "step": divergence,
+                    "from": a["actions"][divergence][0],
+                    "to": b["actions"][divergence][0],
+                }
+            )
+    result["diagnostics"] = {
+        "first_change": changes[0] if changes else None,
+        "round_delta": statistics.mean(
+            b.get("round", 0) - a.get("round", 0)
+            for a, b in zip(base, trial, strict=True)
+        ),
+        "actions_per_second": [
+            sum(r["steps"] for r in arm) / max(0.001, sum(t))
+            for arm, t in zip(rows, times, strict=True)
+        ],
+        "last_cash": [
+            statistics.mean([r["cash"][-1] for r in arm if r.get("cash")] or [0])
+            for arm in rows
+        ],
+    }
     result["within_budget"] = (
         max(result["seconds"]) <= BUDGET["max_seconds_per_game"]
         and result["timing"]["candidate"]
@@ -464,6 +526,38 @@ def paired(job, spec, pair, stage, n):
     return measure(rows, spec.objective, pair)
 
 
+def forecast(pilot, plan, allocation):
+    """Fixed sample, empirical discordance. This estimate cannot authorise a promotion."""
+    n = plan["confirmation"]
+    pairs = pilot["candidate"]["n"]
+    out = {
+        "pairs": n,
+        "alpha": allocation["alpha"],
+        "arm_seconds": n * sum(pilot["timing"].values()),
+        "pilot_pairs": pairs,
+    }
+    if pilot["metric"] != "won":
+        return out
+    discord = pilot["better"] + pilot["worse"]
+    q = discord / pairs
+    p = pilot["better"] / max(1, discord)
+
+    def pmf(n, k, rate):
+        return math.comb(n, k) * rate**k * (1 - rate) ** (n - k)
+
+    # Integrate over pilot-based numbers of discordances and favourable pairs.
+    chance = 0.0
+    for m in range(1, n + 1):
+        weight = pmf(n, m, q)
+        tail = 0.0
+        for k in range(m, m // 2, -1):
+            tail += pmf(m, k, 0.5)
+            if 2 * tail >= allocation["alpha"] or (2 * k - m) / n < plan["minimum"]:
+                break
+            chance += weight * pmf(m, k, p)
+    return out | {"discordance": q, "estimated_pass": min(1.0, chance)}
+
+
 def confirm(job, spec, pair, plan):
     with store.db() as conn:
         allocation = incumbent.latest(conn, job, "confirmation_budget")
@@ -476,6 +570,8 @@ def confirm(job, spec, pair, plan):
             )
             allocation = {"ordinal": k, "alpha": 0.05 / (k * (k + 1))}
             store.record(conn, job, "confirmation_budget", allocation)
+    pilot = store.events(job, "gate_comparison", 1)[0]["payload"]
+    store.record_once(job, "confirmation_forecast", **forecast(pilot, plan, allocation))
     r = paired(job, spec, pair, "confirmation", plan["confirmation"])
     p = r.get("mean_p", r["sign_p"])
     adjusted = min(1, p * allocation["ordinal"] * (allocation["ordinal"] + 1))
@@ -746,6 +842,10 @@ def evaluate_frozen_final(job, spec, current):
         split="heldout",
         version=PROTOCOL,
         player=trial["id"],
+        baseline=base["program"],
+        candidate=trial.get("program"),
+        candidate_kind=trial["kind"],
+        model=trial.get("model"),
         seeds=seeds,
     )
     rows = games(job, spec, pair, "final", [(spec.deck, spec.stake, seeds)], 0, "game")

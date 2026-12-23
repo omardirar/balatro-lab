@@ -1,5 +1,11 @@
 # Project status · 18 December 2026
 
+## Autonomous research branch · 23 December 2026
+
+The [new controller](AUTONOMY.md) supports automatic promotion and rollback of sandboxed players. The hardware results below describe prior deployments. The release candidate still needs the native isolation checks, live model and CUDA runs and a multi-day trial on the workstation.
+
+## Prior deployment
+
 The local research platform and bounded LAN dashboard are running on the Omarchy workstation. The current player is far from competitive; no cross-deck held-out claim has been attempted.
 
 * `balatro-lab-worker`, `balatro-lab-serve` and `balatro-lab-lan` are active user services. The local console is at [127.0.0.1:8765](http://127.0.0.1:8765/lab/); the LAN gateway binds `192.168.1.214:8765` on `wlp7s0`. The LAN API and overview returned HTTP 200 locally. The installed dashboard was built and checked at a 390 px browser viewport.

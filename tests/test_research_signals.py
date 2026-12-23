@@ -151,3 +151,30 @@ def test_whole_games_are_reserved_for_validation():
     assert 0 <= epoch["validation_accuracy"] <= 1
     with pytest.raises(ValueError):
         train.grouped_split(training, [[0, 3]])
+
+
+def test_profile_suite_drops_finals_and_never_executes_replies(ledger, monkeypatch):
+    from scripts import profile_models
+    from tests.test_services import OPTIONS
+
+    request = {
+        "model": ollama.MODEL,
+        "stream": False,
+        "think": False,
+        "keep_alive": 0,
+        "format": autonomy.Direction.model_json_schema(),
+        "options": OPTIONS,
+        "messages": [{"role": "user", "content": "A real development fixture"}],
+    }
+    safe = completed_study("runtime", {"metric": "runtime", "speedup": 1.1})
+    store.log(safe, "prompt", request=request, role="planner")
+    final = store.submit(store.Spec(kind="final", games=128))
+    store.log(final, "prompt", request=request, role="planner")
+    with store.db() as c:
+        c.execute("update jobs set status='done' where id=?", (final,))
+    frozen = profile_models.freeze(40)
+    assert len(frozen) == 1 and frozen[0][1] == autonomy.Direction
+    monkeypatch.setattr(ollama, "model_digest", lambda *args: "version")
+    monkeypatch.setattr(ollama, "complete", lambda *args: "invalid")
+    profile_models.run([ollama.MODEL], 40, False)
+    assert not store.events(safe, "reply")

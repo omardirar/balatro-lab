@@ -350,7 +350,15 @@ def experiment(job, spec, folder, d, assessment, local, wheel):
     contract = RANK if ranking else PLANNING if d.protocol == "planning" else AGENT
     if d.train:
         contract += " Also define train(rows) returning a small JSON model. rows are {scores:list, best:int} labelled opening hands, best is a zero-based index. Model is loaded in fresh processes."
-    from .competition import pinned
+    from .competition import pinned, research_parent
+
+    plan = store.events(job, "direction", 1)
+    origin = plan[0]["payload"].get("parent_job") if plan else None
+    reference = None
+    if origin:
+        anchor = research_parent(origin, spec.objective, d.protocol)
+        reference = anchor["implementation"]["source"]
+        store.record_once(job, "lineage", player=anchor["id"], origin=origin)
 
     baseline = (
         prototypes.SORT
@@ -399,7 +407,7 @@ def experiment(job, spec, folder, d, assessment, local, wheel):
             repair = [previous[0]["payload"], errors[0]["payload"]] if errors else []
 
             def changed(candidate):
-                if any(
+                if candidate.source == reference or any(
                     candidate.source == e["payload"]["source"]
                     for e in store.events(job, "implementation")
                 ):
@@ -412,7 +420,11 @@ def experiment(job, spec, folder, d, assessment, local, wheel):
                 Implementation,
                 f"Write runnable {d.language} source only in source field, no fences. No file or network access, prints or external calls. Use normal import syntax for {d.dependency}. Never include version strings or filenames. Begin with import, from, def or function. {contract}",
                 [
-                    {"requested": d.intervention, "reference_python": baseline},
+                    {
+                        "requested": d.intervention,
+                        "baseline": baseline,
+                        "untrusted_parent_source": reference,
+                    },
                     repair,
                     contract,
                     "Fix the failing test. Return a different implementation."

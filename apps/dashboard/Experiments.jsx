@@ -55,6 +55,9 @@ function Comparison({ result: r }) {
             (r.candidate.n - r.better - r.worse) +
             " tied",
           "Changed traces": r.different_traces,
+          "First changed move": r.diagnostics?.first_change ? r.diagnostics.first_change.from + " → " + r.diagnostics.first_change.to : null,
+          "Mean round change": fmt(r.diagnostics?.round_delta),
+          "Candidate seconds per game": fmt(r.timing?.candidate),
           "Paired interval": r.delta_ci95?.map(x => r.metric === "won" ? pct(x) : fmt(x)).join(" to ") || "Unavailable",
           "Decision test": r.test,
           "Decision p": fmt(r.mean_p ?? r.sign_p,6),
@@ -71,6 +74,28 @@ function Comparison({ result: r }) {
         </p>
       )}
     </>
+  );
+}
+function Transfer({ data, objective }) {
+  const format = x => objective === "gold" ? fmt(x * 100, 2) + " pp" : fmt(x, 2);
+  return (
+    <details>
+      <summary>Transfer evidence</summary>
+      <Facts items={{
+        "Pooled change": format(data.pooled_delta),
+        "Gold change": format(data.gold_delta),
+        "Cells rechecked": data.rechecked,
+        "Outside margin": data.negative_cells?.length,
+        "Unresolved": data.unresolved_cells?.length,
+      }} />
+      <p>Gold Stake · paired changes by deck</p>
+      {Object.entries(data.gold_by_deck || {}).map(([deck, r]) => (
+        <div className="row" key={deck}>
+          <span>{title(deck)} · {r.pairs} pairs</span>
+          <small>{format(r.delta)} · {r.ci95?.map(format).join(" to ") || "Interval unavailable"}</small>
+        </div>
+      ))}
+    </details>
   );
 }
 function Trace({ job, game }) {
@@ -146,7 +171,9 @@ function Detail({ job, live }) {
           <Comparison result={d.gates.gate_confirmation}/>
           <small>Adjusted p · {fmt(d.gates.gate_confirmation.adjusted_p,6)}</small>
         </details>}
-        {d.gates.gate_transfer && <details><summary>Transfer evidence</summary><pre>{JSON.stringify(d.gates.gate_transfer,null,2)}</pre></details>}
+        {d.gates.confirmation_forecast && <small>Projected confirmation cost · {fmt(d.gates.confirmation_forecast.arm_seconds / 60, 1)} player minutes</small>}
+        {d.gates.gate_transfer && <Transfer data={d.gates.gate_transfer} objective={d.spec.objective} />}
+        {d.gates.rollback && <p role="alert">Rolled back · {d.gates.rollback.reason}</p>}
       </section>}
       {d.gates?.canary && <p>Post-promotion check · {d.gates.canary.reason}</p>}
       {d.study && <Study data={{...d.study, spec:d.spec, direction:d.direction, decision:d.decision}} />}
@@ -166,7 +193,7 @@ function Detail({ job, live }) {
           <summary>Policy, lineage and protocol</summary>
           <Facts
             items={{
-              Baseline: model(d.protocol.base_model),
+              Baseline: ["agent","planning"].includes(d.protocol.baseline_kind) ? "Sandbox · " + d.protocol.baseline_kind : model(d.protocol.base_model),
               Candidate: model(d.protocol.model),
               Architecture: d.model?.architecture || d.proposal?.architecture,
               "Parent experiment": d.parent_model ? (
@@ -197,6 +224,9 @@ function Detail({ job, live }) {
           items={{
             Attempts: d.attempt,
             "CPU seconds": fmt(d.usage?.cpu_seconds),
+            "Peak device memory": d.usage?.peak_device_mib ? fmt(d.usage.peak_device_mib)+" MiB" : null,
+            "GPU utilization": d.usage?.device_utilization_pct != null ? pct(d.usage.device_utilization_pct/100) : null,
+            "Validation accuracy": d.checkpoint?.validation_accuracy != null ? pct(d.checkpoint.validation_accuracy) : null,
             "Peak RSS": d.usage?.peak_sampled_rss
               ? fmt(d.usage.peak_sampled_rss / 2 ** 20) + " MiB"
               : null,

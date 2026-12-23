@@ -12,6 +12,7 @@ STAKES = ("White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold")
 COHORTS = ("development", "adaptive", "heldout", "qualification")
 GATES = (
     "gate_plan",
+    "confirmation_forecast",
     "gate_feasibility",
     "gate_comparison",
     "gate_confirmation",
@@ -21,6 +22,7 @@ GATES = (
     "promotion",
     "rollback",
     "attribution",
+    "lineage",
     "canary",
 )
 SUMMARY_KINDS = (
@@ -240,6 +242,17 @@ def summarize(c, job, detail=False):
             )
         ]
         if group in ("development", "adaptive"):
+            match = outcome.get("match")
+            if not outcome and job["status"] in ("queued", "running"):
+                # Show the current match while it runs, never an abandoned attempt.
+                row = c.execute(
+                    """select json_extract(e.payload,'$.match') from events e
+                    where e.job=? and e.kind in ('game','study_game')
+                    and e.id>coalesce((select max(id) from events where job=e.job and kind='trial_error'),0)
+                    order by e.id desc limit 1""",
+                    (job["id"],),
+                ).fetchone()
+                match = row[0] if row else None
             info["games"] = [
                 {
                     "event": row["id"],
@@ -256,8 +269,8 @@ def summarize(c, job, detail=False):
                     order by id""",
                     (
                         job["id"],
-                        outcome.get("match"),
-                        not outcome.get("match"),
+                        match,
+                        not match,
                         job["id"],
                     ),
                 )
@@ -544,6 +557,7 @@ def outcomes(c, *, since=0, limit=100, planned=False):
         left join events f on f.job=j.id and f.kind='failed'
         left join events b on b.job=j.id and b.kind='gate_confirmation'
         where json_extract(j.spec,'$.kind') in ('prototype','cycle','train','benchmark')
+        and not exists(select 1 from events watch where watch.job=j.id and watch.kind='watch')
         and coalesce((select max(created) from events where job=j.id and kind in ('done','failed')),j.created)>=?
         and """
         + DEVELOPMENT
@@ -572,7 +586,7 @@ def outcomes(c, *, since=0, limit=100, planned=False):
         lifecycle = (
             "withdrawn" if row["withdrawn"] else a.get("status", g.get("reason"))
         )
-        if state == "done":
+        if state == "done" and r:
             effect = (
                 "runtime"
                 if runtime
@@ -716,12 +730,13 @@ def overview():
                 "select * from jobs where status in ('running','queued') order by status desc,priority desc,id limit 32"
             )
         ]
+        players = {
+            objective: selected(objective, c) for objective in ("gold", "endless")
+        }
     return {
         "research": research,
         "recap": summary,
-        "universal_incumbents": {
-            objective: selected(objective) for objective in ("gold", "endless")
-        },
+        "universal_incumbents": players,
         "schedule": json.loads(schedule) if schedule else None,
         "previous": json.loads(last[0]) if last else None,
         "active": active,
@@ -729,9 +744,13 @@ def overview():
         "retries": retries,
         "regressions": sum(row["regression"] for row in rows),
         "latest": latest,
-        "incumbent": {"job": incumbent["id"], **json.loads(incumbent["payload"])}
-        if incumbent
-        else None,
+        "incumbent": players["gold"]
+        or players["endless"]
+        or (
+            {"job": incumbent["id"], **json.loads(incumbent["payload"])}
+            if incumbent
+            else None
+        ),
         "gold": next(
             (row for row in rows if row["objective"] == "gold" and row["stake"] == 8),
             None,

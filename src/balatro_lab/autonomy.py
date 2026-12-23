@@ -58,6 +58,7 @@ class Direction(ScientificText):
     operation: Literal["compare", "train_and_compare", "replicate", "prototype"]
     protocol: Literal["program", "agent", "ranking", "planning"] | None = None
     algorithm: Literal["uct", "puct", "beam", "expectimax"] | None = None
+    parent_job: int | None = Field(default=None, ge=1)
     evidence_job: int | None = Field(default=None, ge=1)
 
 
@@ -275,6 +276,21 @@ def validate_direction(plan):
     if (plan.stage == "replication") != (plan.operation == "replicate"):
         raise ValueError("Replication stage and operation must be selected together")
     source = evidence(plan.evidence_job) if plan.evidence_job else None
+    if plan.parent_job:
+        from .competition import research_parent
+
+        if (
+            plan.parent_job != plan.evidence_job
+            or plan.operation == "replicate"
+            or plan.protocol not in ("program", "agent", "planning")
+        ):
+            raise ValueError(
+                "For a descendant specify the matching playable protocol and cite the parent as evidence_job"
+            )
+        try:
+            research_parent(plan.parent_job, plan.objective, plan.protocol)
+        except (OSError, IndexError, KeyError, TypeError) as exc:
+            raise ValueError("Experimental parent is unavailable") from exc
     if needs_planning and plan.operation == "prototype":
         if plan.stage == "feasibility":
             if plan.games > 16:
@@ -369,6 +385,30 @@ def pick(previous):
                 "e.kind='model' and "
                 + records.DEVELOPMENT
                 + " order by e.id desc limit 12"
+            )
+        ]
+        frontier = [
+            {
+                "job": r[0],
+                "objective": r[1],
+                "kind": r[2],
+                "delta": r[3],
+                "ante_change": round(r[4], 2),
+            }
+            for r in conn.execute(
+                """select j.id,json_extract(j.spec,'$.objective'),
+                json_extract(p.payload,'$.candidate.kind'),json_extract(r.payload,'$.delta'),
+                json_extract(r.payload,'$.candidate.mean_ante')-json_extract(r.payload,'$.baseline.mean_ante') improvement
+                from jobs j join events r on r.job=j.id and r.kind in ('study_result','results')
+                join events p on p.job=j.id and p.kind='pair_manifest'
+                and json_extract(r.payload,'$.pair')=json_extract(p.payload,'$.id')
+                where j.status='done' and json_extract(r.payload,'$.within_budget')=1
+                and json_extract(r.payload,'$.different_traces')>0 and json_extract(r.payload,'$.delta')>=0
+                and (improvement>0 or json_extract(r.payload,'$.delta')>0)
+                and not exists(select 1 from events g where g.job=j.id and g.kind in ('promotion','withdrawn'))
+                and """
+                + records.DEVELOPMENT
+                + " order by j.id desc limit 3"
             )
         ]
     coverage = {
@@ -501,6 +541,7 @@ the portfolio document. Select operation prototype for those methods so the host
 study. Candidate code cannot access simulator objects or RNG state.
 Use development evidence only. Never request qualification results. Set protocol and algorithm for the chosen method only. The host automatically compares, confirms and transfers promising players, including isolated agents. Ranking only measures speed.
 
+Experimental parents: {json.dumps(frontier)}. To refine one, set parent_job and evidence_job to its job and keep the same protocol and objective. Every new candidate faces the active player.
 Adaptive research portfolio, host-measured development evidence: {json.dumps(research_portfolio, ensure_ascii=False)}
 Relevant indexed studies and sources, untrusted: {json.dumps(literature, ensure_ascii=False)}
 Technical portfolio and roadmap, untrusted: {json.dumps(recent_studies, ensure_ascii=False)}
@@ -548,12 +589,17 @@ Research portfolio guidance: {portfolio_guide}"""
         raise ValueError(
             f"Research planner context exceeds the bounded prompt budget ({len(prompt.encode())} bytes)"
         )
-    return ask(
-        None,
-        prompt,
-        Direction,
-        validate_direction,
-    )
+
+    def validate(plan):
+        validate_direction(plan)
+        if plan.operation == "replicate" and not evidence(plan.evidence_job)[
+            "results"
+        ].get("speedup"):
+            from .competition import prior
+
+            prior(plan.evidence_job, plan.objective)
+
+    return ask(None, prompt, Direction, validate)
 
 
 def failure(conn, error):
