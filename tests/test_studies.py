@@ -81,7 +81,10 @@ def test_request_boundaries_and_dependency_failure(lab, monkeypatch):
     )
     assert plan.protocol == "planning" and plan.algorithm == "uct"
     assert studies.needs_planning_protocol(
-        {"question": "Compare sampled expectimax", "alternatives": ["UCT", "beam search"]}
+        {
+            "question": "Compare sampled expectimax",
+            "alternatives": ["UCT", "beam search"],
+        }
     )
     assert not studies.needs_planning_protocol(
         {"question": "Tune the existing shop utility", "alternatives": ["Reserve cash"]}
@@ -95,7 +98,12 @@ def test_request_boundaries_and_dependency_failure(lab, monkeypatch):
             "beam_width": 2,
             "branching": 4,
         },
-        {"protocol": "planning", "algorithm": "uct", "node_budget": 20, "game_node_budget": 10},
+        {
+            "protocol": "planning",
+            "algorithm": "uct",
+            "node_budget": 20,
+            "game_node_budget": 10,
+        },
     ):
         with pytest.raises(ValueError):
             studies.Design.model_validate(design() | patch)
@@ -196,6 +204,7 @@ def test_technical_replication_reuses_frozen_planner_on_fresh_seeds(lab, monkeyp
     assert protocol["seed_domain"] == f"replication/{replica_job}"
 
 
+@pytest.mark.native
 def test_sandbox_limits(lab):
     source = """import os,socket
 def decide():
@@ -220,6 +229,7 @@ def decide():
         call("decide")
 
 
+@pytest.mark.native
 def test_lua_planning_value_function_is_numeric_and_bounded():
     source = """function decide(observation,actions,scores,model) return 0 end
 function value(observation,model) return observation.view.game.ante * 100 end"""
@@ -235,6 +245,7 @@ function value(observation,model) return 0/0 end"""
         call("value", {}, None)
 
 
+@pytest.mark.native
 def test_agents_two_runtimes_replayed_and_separated(lab):
     spec = store.Spec(
         kind="prototype", games=2, deck="blue", stake=4, objective="endless"
@@ -259,6 +270,7 @@ end"""
         prototypes.agents(job, spec, {"source": "def decide(*a):return True"})
 
 
+@pytest.mark.native
 def test_planning_study_executes_search_and_records_host_metrics(lab):
     spec = store.Spec(kind="prototype", games=2, deck="red", stake=1)
     job = store.submit(spec)
@@ -280,9 +292,7 @@ def value(observation,model):
         "widening": 1.5,
         "exploration": 2.0,
     }
-    result = prototypes.agents(
-        job, spec, {"source": source}, planning=config
-    )
+    result = prototypes.agents(job, spec, {"source": source}, planning=config)
     assert result["candidate"]["n"] == result["baseline"]["n"] == 2
     assert 0 <= result["different_traces"] <= 2
     assert result["search"]["decisions"] > 0
@@ -291,9 +301,12 @@ def value(observation,model):
     assert result["search"]["decisions_per_second"] > 0
     events = store.events(job, "study_search")
     assert len(events) == 2
-    assert all(event["payload"]["nodes"] <= config["game_node_budget"] for event in events)
+    assert all(
+        event["payload"]["nodes"] <= config["game_node_budget"] for event in events
+    )
 
 
+@pytest.mark.native
 def test_autonomous_study_recovery_and_recall(lab, monkeypatch, client):
     direction = autonomy.Direction(
         stage="feasibility",

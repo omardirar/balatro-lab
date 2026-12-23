@@ -61,6 +61,6 @@ def test_universal_training_roster_is_balanced_and_pinned(tmp_path, monkeypatch)
     assert Counter(counts.values()) == {2: 90, 3: 30}
     current = {seed for _, _, seed in roster}
     future = {seed for _, _, seed in training_roster(store.submit(spec), spec)}
-    assert len(current) == 3
+    assert len(current) == len(roster)
     assert all(seed.startswith("T") for seed in current | future)
     assert current.isdisjoint(future)

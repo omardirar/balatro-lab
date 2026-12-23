@@ -213,6 +213,7 @@ def test_private_app_has_no_legacy_api(client):
     )
 
 
+@pytest.mark.native
 def test_landlock():
     result = subprocess.run(
         [

@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .autonomy import Direction
-from .ollama import MODEL, local_client, response
+from .ollama import MODELS, local_client, response
 from .protocol import strict_loads
 from .scientist import Proposal, Review
 from .studies import SCHEMAS
@@ -23,10 +23,10 @@ class Message(BaseModel):
 
 class Inference(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    model: Literal[MODEL]
+    model: Literal[*MODELS]
     stream: Literal[False]
     think: Literal[False]
-    keep_alive: Literal[0]
+    keep_alive: Literal[0, 45]
     format: dict | None = None
     options: dict
     messages: list[Message] = Field(min_length=1, max_length=10)

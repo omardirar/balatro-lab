@@ -121,6 +121,7 @@ def main():
             data["rows"],
             data["start"],
             data["saved"],
+            data.get("validation"),
         ):
             emit(entry)
     elif op == "score":

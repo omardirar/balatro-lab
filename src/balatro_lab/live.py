@@ -60,6 +60,22 @@ def snapshot(conn):
             (job,),
         ).fetchone()
         state["experiment"] = dict(row) | {"job": job}
+        progress = conn.execute(
+            """select created,json_extract(payload,'$.pairs_completed') completed,
+            json_extract(payload,'$.pairs_planned') planned,json_extract(payload,'$.stage') stage,
+            json_extract(payload,'$.progress') progress from events where job=? and kind in
+            ('validation_game','study_game','game','reference_game','selfplay','checkpoint')
+            order by id desc limit 1""",
+            (job,),
+        ).fetchone()
+        if progress:
+            state["experiment"].update(
+                at=progress["created"],
+                pairs=progress["completed"],
+                total=progress["planned"],
+                measured_stage=progress["stage"],
+                progress=progress["progress"],
+            )
     heartbeat = conn.execute("select heartbeat from control").fetchone()[0]
     state["worker"] = time.time() - heartbeat < 12
     if not state["worker"] and state["mode"] == "running":
@@ -71,12 +87,25 @@ def snapshot(conn):
     ):
         row = conn.execute(
             """select e.job,e.created from events e join jobs j on e.job=j.id
-            where e.kind=? and """
+            where e.kind=? and not exists(select 1 from events f where f.job=j.id and
+            ((f.kind='study_result' and json_extract(f.payload,'$.failed')=1) or
+            (f.kind='canary' and json_extract(f.payload,'$.rollback')=1)) and e.kind='done') and """
             + records.DEVELOPMENT
             + " order by e.id desc limit 1",
             (kind,),
         ).fetchone()
         state[field] = dict(row) if row else None
+    row = conn.execute(
+        """select t.job,t.created from events t join jobs j on j.id=t.job
+        where ((t.kind='study_result' and json_extract(t.payload,'$.failed')=1)
+             or t.kind='rollback') and """
+        + records.DEVELOPMENT
+        + " order by t.id desc limit 1"
+    ).fetchone()
+    if row and (
+        not state["last_failure"] or row["created"] > state["last_failure"]["created"]
+    ):
+        state["last_failure"] = dict(row)
     return state
 
 

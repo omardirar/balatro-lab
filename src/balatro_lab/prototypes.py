@@ -113,10 +113,7 @@ def ranking(spec, implementation, *, seedset=None):
     seedset = seedset or evaluate.seeds("development", spec.games)
     if len(seedset) != spec.games or len(set(seedset)) != spec.games:
         raise ValueError("Invalid prototype seed set")
-    fixtures = [
-        opening(spec.deck, spec.stake, s)
-        for s in seedset
-    ]
+    fixtures = [opening(spec.deck, spec.stake, s) for s in seedset]
     cases = [([], 0), ([0], 1), ([3, -1, 3, 3], 2), ([2, 1], 4)]
     times = [[], []]
     with machine(SORT) as base, machine(**implementation) as candidate:
@@ -186,169 +183,127 @@ def observation(view, spec):
     ]
 
 
-def agents(job, spec, implementation, model=None, *, planning=None, seedset=None):
-    seedset = seedset or evaluate.seeds("development", spec.games)
-    if len(seedset) != spec.games or len(set(seedset)) != spec.games:
-        raise ValueError("Invalid prototype seed set")
-    sides = []
-    costs = []
-    costs_by_side = {"baseline": [], "candidate": []}
-    search_summary = {
-        "decisions": 0,
-        "simulations": 0,
-        "nodes": 0,
-        "seconds": 0.0,
-        "leaf_evaluations": 0,
-        "value_cache_hits": 0,
-    }
-    for label, program in [
-        ("baseline", {"source": GREEDY}),
-        ("candidate", implementation),
-    ]:
-        rows = []
+def play_isolated(spec, seed, player, scenario):
+    from .competition import metrics
+    from .planning import canonical_view
 
-        for seed in seedset:
-            start = time.monotonic()
-            current = {
-                "decisions": 0,
-                "simulations": 0,
-                "nodes": 0,
-                "seconds": 0.0,
-                "leaf_evaluations": 0,
-                "value_cache_hits": 0,
-            }
+    current = metrics()
+    model = player["fit"]
+    planning = player["planning"]
+    start = time.monotonic()
 
-            def policy(view, label=label, current=current):
-                if label == "candidate" and planning is not None:
-                    from .planning import search
+    def policy(view):
+        view = canonical_view(view)
+        if planning is not None:
+            from .planning import search
 
-                    remaining = planning["game_node_budget"] - current["nodes"]
-                    minimum = (
-                        planning["simulations"]
-                        if planning["algorithm"] in ("uct", "puct")
-                        else planning["worlds"] * planning["branching"]
-                    )
-                    if remaining < minimum:
-                        raise RuntimeError("Per-game planning node budget exhausted")
-                    context = Context(spec.deck, spec.stake, spec.objective).record()
+            remaining = planning["game_node_budget"] - current["nodes"]
+            minimum = (
+                planning["simulations"]
+                if planning["algorithm"] in ("uct", "puct")
+                else planning["worlds"] * planning["branching"]
+            )
+            if remaining < minimum:
+                current["fallbacks"] += 1
+                from .search import Program, decide
 
-                    def rollout(observation, actions, scores):
-                        index = fn(
-                            "decide",
-                            {"view": observation, "context": context},
-                            actions,
-                            scores,
-                            model,
-                        )
-                        if type(index) is not int or not 0 <= index < len(actions):
-                            raise ValueError("Invalid planning rollout action index")
-                        return index
-
-                    def leaf_value(observation):
-                        estimate = fn(
-                            "value",
-                            {"view": observation, "context": context},
-                            model,
-                        )
-                        if (
-                            type(estimate) not in (int, float)
-                            or not math.isfinite(estimate)
-                            or abs(estimate) > 1_000_000
-                        ):
-                            raise ValueError("Invalid planning leaf value")
-                        return estimate
-
-                    result = search(
-                        view,
-                        spec.objective,
-                        planning["algorithm"],
-                        worlds=planning["worlds"],
-                        depth=planning["search_depth"],
-                        simulations=planning["simulations"],
-                        width=planning["beam_width"],
-                        branching=planning["branching"],
-                        node_budget=min(planning["node_budget"], remaining),
-                        rollout_steps=planning["rollout_steps"],
-                        widening=planning["widening"],
-                        exploration=planning["exploration"],
-                        rollout=rollout,
-                        value_function=leaf_value,
-                    )
-                    current["nodes"] += result.metrics["nodes"]
-                    current["decisions"] += 1
-                    current["simulations"] += result.metrics["simulations"]
-                    current["seconds"] += result.metrics["seconds"]
-                    current["leaf_evaluations"] += result.metrics["leaf_evaluations"]
-                    current["value_cache_hits"] += result.metrics["value_cache_hits"]
-                    return decode_action(result.action)
-                options, args = observation(view, spec)
-                index = fn("decide", *args, model if label == "candidate" else None)
-                if type(index) is not int or not 0 <= index < len(options):
-                    raise ValueError("Invalid action index")
-                return options[index][0]
-
-            with machine(**program) as fn:
-                row, _ = evaluate.play((spec, seed, None, None, False), policy=policy)
-            elapsed = time.monotonic() - start
-            costs.append(elapsed)
-            costs_by_side[label].append(elapsed)
-            if label == "candidate" and planning is not None:
-                search_summary["decisions"] += current["decisions"]
-                search_summary["simulations"] += current["simulations"]
-                search_summary["nodes"] += current["nodes"]
-                search_summary["seconds"] += current["seconds"]
-                search_summary["leaf_evaluations"] += current["leaf_evaluations"]
-                search_summary["value_cache_hits"] += current["value_cache_hits"]
-                store.log(
-                    job,
-                    "study_search",
-                    side=label,
-                    seed=seed,
-                    algorithm=planning["algorithm"],
-                    decisions=current["decisions"],
-                    simulations=current["simulations"],
-                    nodes=current["nodes"],
-                    seconds=current["seconds"],
-                    leaf_evaluations=current["leaf_evaluations"],
-                    value_cache_hits=current["value_cache_hits"],
-                    decisions_per_second=(
-                        current["decisions"] / current["seconds"]
-                        if current["seconds"]
-                        else None
-                    ),
+                return decide(
+                    view, Program(samples=0), spec.objective, allow_swap=False
                 )
-            clean = single("verify", [[spec.model_dump(), seed, row["actions"]]])
-            if clean != json.loads(json.dumps(row)):
-                raise ValueError("Independent replay failed")
-            rows.append(clean)
-            store.log(job, "study_game", side=label, **clean)
-        sides.append(rows)
-    result = evaluate.compare(*sides, spec.objective)
-    result["different_traces"] = sum(
-        baseline["actions"] != candidate["actions"]
-        for baseline, candidate in zip(*sides, strict=True)
-    )
-    from .portfolio import adjust_comparison
+            context = Context(spec.deck, spec.stake, spec.objective).record()
 
-    result = adjust_comparison(job, result)
-    details = {}
-    if planning is not None:
-        seconds = search_summary["seconds"]
-        details["search"] = search_summary | {
-            "nodes_per_decision": search_summary["nodes"]
-            / max(1, search_summary["decisions"]),
-            "leaf_evaluations_per_decision": search_summary["leaf_evaluations"]
-            / max(1, search_summary["decisions"]),
-            "decisions_per_second": (
-                search_summary["decisions"] / seconds if seconds else None
-            ),
-            "baseline_seconds": costs_by_side["baseline"],
-            "candidate_seconds": costs_by_side["candidate"],
-            "memory_budget_bytes": 1 << 30,
-        }
-    reviewable = result.pop("retain") and spec.games >= 32
-    return result | details | {
-        "reviewable": reviewable,
-        "seconds": costs,
-        "tests": len(costs),
-    }
+            def rollout(observation, actions, scores):
+                index = fn(
+                    "decide",
+                    {"view": observation, "context": context},
+                    actions,
+                    scores,
+                    model,
+                )
+                if type(index) is not int or not 0 <= index < len(actions):
+                    raise ValueError("Invalid planning rollout action index")
+                return index
+
+            def leaf_value(observation):
+                estimate = fn(
+                    "value",
+                    {"view": observation, "context": context},
+                    model,
+                )
+                if (
+                    type(estimate) not in (int, float)
+                    or not math.isfinite(estimate)
+                    or abs(estimate) > 1_000_000
+                ):
+                    raise ValueError("Invalid planning leaf value")
+                return estimate
+
+            result = search(
+                view,
+                spec.objective,
+                planning["algorithm"],
+                worlds=planning["worlds"],
+                depth=planning["search_depth"],
+                simulations=planning["simulations"],
+                width=planning["beam_width"],
+                branching=planning["branching"],
+                node_budget=min(planning["node_budget"], remaining),
+                rollout_steps=planning["rollout_steps"],
+                widening=planning["widening"],
+                exploration=planning["exploration"],
+                rollout=rollout,
+                value_function=leaf_value,
+                scenario_block=scenario,
+            )
+            current["nodes"] += result.metrics["nodes"]
+            current["decisions"] += 1
+            current["simulations"] += result.metrics["simulations"]
+            current["seconds"] += result.metrics["seconds"]
+            current["leaf_evaluations"] += result.metrics["leaf_evaluations"]
+            current["value_cache_hits"] += result.metrics["value_cache_hits"]
+            return decode_action(result.action)
+        options, args = observation(view, spec)
+        index = fn("decide", *args, model)
+        if type(index) is not int or not 0 <= index < len(options):
+            raise ValueError("Invalid action index")
+        return options[index][0]
+
+    with machine(**player["implementation"]) as fn:
+        row, _ = evaluate.play((spec, seed, None, None, False), policy=policy)
+    verified = single("verify", [[spec.model_dump(), seed, row["actions"]]])
+    if verified != json.loads(json.dumps(row)):
+        raise ValueError("Independent replay failed")
+    return verified, time.monotonic() - start, current if planning else None
+
+
+def agents(job, spec, implementation, model=None, *, planning=None, seedset=None):
+    from . import competition as lab
+
+    parent = lab.pinned(job, spec.objective)
+    previous = store.events(job, "implementation", 1)
+    attempt = previous[0]["payload"]["attempt"] if previous else 0
+    candidate = lab.isolated(spec.objective, implementation, model, planning)
+    direction = store.events(job, "direction", 1)
+    d = direction[0]["payload"] if direction else {}
+    replica = d.get("evidence_job") if d.get("operation") == "replicate" else None
+    base = (
+        lab.prior(replica, spec.objective)["baseline"]
+        if replica
+        else lab.resolve(parent, spec.objective)
+    )
+    if seedset is None and not spec.universal:
+        seedset = evaluate.seeds("development", spec.games)
+    result = lab.contest(
+        job,
+        spec,
+        base,
+        candidate,
+        attempt=attempt,
+        seedset=seedset,
+        replication=replica,
+    )
+    result.pop("retain")
+    result["reviewable"] = (
+        result["local_retain"] and spec.games >= 32 and result["within_budget"]
+    )
+    return result

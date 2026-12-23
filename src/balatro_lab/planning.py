@@ -30,7 +30,7 @@ from jackdaw.env.consumable_targets import (
 
 OBJECTIVE = Literal["gold", "endless"]
 ALGORITHM = Literal["uct", "puct", "expectimax", "beam"]
-_SEED_DOMAIN = b"balatro-lab/player-view-planning/v1\0"
+_SEED_DOMAIN = b"balatro-lab/player-view-planning/v2\0"
 _SEED_ALPHABET = "123456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
 _PLAYER_KEY = 0x504C414E4E494E47  # A fixed planning-only pseudonymization key.
 _MAX_VIEW_BYTES = 2 << 20
@@ -81,13 +81,41 @@ def _public_document(view: Mapping[str, Any]) -> tuple[dict[str, Any], bytes]:
                 normalized = str(key).casefold().replace("-", "_")
                 if normalized in _FORBIDDEN_FIELDS or any(
                     marker in normalized
-                    for marker in ("seed", "rng", "random_state", "draw_order", "shuffle_order")
+                    for marker in (
+                        "seed",
+                        "rng",
+                        "random_state",
+                        "draw_order",
+                        "shuffle_order",
+                    )
                 ):
                     raise ValueError("Observation contains a private-state field")
                 stack.append(value)
         elif isinstance(current, list):
             stack.extend(current)
-    return document, raw
+    # Keys are ephemeral presentation tokens. Preserve public order and aliases.
+    document = canonical_view(document)
+    return document, json.dumps(
+        document, sort_keys=True, separators=(",", ":")
+    ).encode()
+
+
+def canonical_view(view):
+    identities = {}
+
+    def visit(value):
+        if isinstance(value, list):
+            return [visit(item) for item in value]
+        if isinstance(value, dict):
+            return {
+                k: identities.setdefault(item, len(identities) + 1)
+                if k == "id" and type(item) is int
+                else visit(item)
+                for k, item in sorted(value.items())
+            }
+        return value
+
+    return visit(view)
 
 
 def _hypothetical_seed(public_bytes: bytes, scenario: int) -> str:
@@ -111,9 +139,13 @@ class PlanningState:
         self.public_digest = public_digest
 
     @classmethod
-    def from_observation(cls, view: Mapping[str, Any], scenario: int = 0):
+    def from_observation(
+        cls, view: Mapping[str, Any], scenario: int = 0, scenario_block: str = ""
+    ):
         document, raw = _public_document(view)
-        seed = _hypothetical_seed(raw, scenario)
+        if not isinstance(scenario_block, str) or len(scenario_block) > 64:
+            raise ValueError("Invalid scenario block")
+        seed = _hypothetical_seed(scenario_block.encode() + b"/" + raw, scenario)
         game = Game.from_player_view(document, seed=seed)
         return cls(game, scenario, hashlib.sha256(raw).hexdigest())
 
@@ -214,8 +246,8 @@ class PlanningState:
         game = self.__game
         if self.terminal(objective):
             if objective == "gold":
-                return 1000.0 if game.won else 0.0
-            return float(100 * game.ante)
+                return float(game.won)
+            return min(1.0, game.ante / 32)
         if value_function is not None:
             value = value_function(self.observe())
             if (
@@ -224,23 +256,28 @@ class PlanningState:
                 or abs(value) > 1_000_000
             ):
                 raise ValueError("Value function must return one bounded finite number")
-            return float(value)
+            return min(1.0, max(0.0, float(value)))
         target = max(1, int(game.blind.chips))
         progress = min(1.0, max(0.0, game.chips / target))
-        return float(
+        raw = float(
             100 * game.ante
             + 25 * progress
             + min(20, max(0, game.dollars))
             + 2 * len(game.jokers)
             + max(0, game.hands_left)
         )
+        return min(0.999, raw / (1000 if objective == "gold" else 3200))
 
 
-def sampled_states(view: Mapping[str, Any], count: int) -> list[PlanningState]:
+def sampled_states(
+    view: Mapping[str, Any], count: int, scenario_block=""
+) -> list[PlanningState]:
     """Create common reproducible hypothetical worlds from one public observation."""
     if type(count) is not int or not 1 <= count <= _MAX_SCENARIOS:
         raise ValueError("Invalid sampled-world budget")
-    return [PlanningState.from_observation(view, i) for i in range(count)]
+    return [
+        PlanningState.from_observation(view, i, scenario_block) for i in range(count)
+    ]
 
 
 def sampled_transitions(
@@ -274,7 +311,9 @@ def _ranked_actions(state: PlanningState, objective: OBJECTIVE):
             play_scores[i] = score
         elif game.phase.value == "shop":
             score = float(
-                purchase(game, action, Program(), Context.from_view(view, objective), view)
+                purchase(
+                    game, action, Program(), Context.from_view(view, objective), view
+                )
             )
         scores.append(score)
 
@@ -299,7 +338,9 @@ def _ranked_actions(state: PlanningState, objective: OBJECTIVE):
                 tuple(encode_action(action)[1]): encode_action(action)
                 for action in discards(game)
             }
-            by_encoded = {json.dumps(a, separators=(",", ":")): i for i, a in enumerate(actions)}
+            by_encoded = {
+                json.dumps(a, separators=(",", ":")): i for i, a in enumerate(actions)
+            }
             bonus = max(1.0, min(target - best, target * 0.1))
             for action in suggestions.values():
                 index = by_encoded.get(json.dumps(action, separators=(",", ":")))
@@ -308,7 +349,11 @@ def _ranked_actions(state: PlanningState, objective: OBJECTIVE):
 
     # Stable descending order. Existing action order breaks equal-priority ties.
     order = sorted(range(len(actions)), key=lambda i: (-priority[i], i))
-    return [actions[i] for i in order], [scores[i] for i in order], [priority[i] for i in order]
+    return (
+        [actions[i] for i in order],
+        [scores[i] for i in order],
+        [priority[i] for i in order],
+    )
 
 
 def _validate_budget(
@@ -335,7 +380,10 @@ def _validate_budget(
         (node_budget, 1, 2048),
         (rollout_steps, 0, 6),
     )
-    if any(type(value) is not int or not low <= value <= high for value, low, high in bounds):
+    if any(
+        type(value) is not int or not low <= value <= high
+        for value, low, high in bounds
+    ):
         raise ValueError("Search budget is outside host limits")
     if algorithm == "beam" and width < branching:
         raise ValueError("Beam width must cover the root branching budget")
@@ -346,7 +394,11 @@ def _validate_budget(
     for value in (exploration, widening, alpha):
         if type(value) not in (int, float) or not math.isfinite(value):
             raise ValueError("Search constants must be finite numbers")
-    if not 0 <= exploration <= 20 or not 0.1 <= widening <= 8 or not 0.1 <= alpha <= 0.9:
+    if (
+        not 0 <= exploration <= 20
+        or not 0.1 <= widening <= 8
+        or not 0.1 <= alpha <= 0.9
+    ):
         raise ValueError("Search constants are outside host limits")
 
 
@@ -365,7 +417,9 @@ def search(
     exploration: float = 2.0,
     widening: float = 1.5,
     alpha: float = 0.5,
-    rollout: Callable[[dict[str, Any], list[list[Any]], list[float]], int] | None = None,
+    scenario_block: str = "",
+    rollout: Callable[[dict[str, Any], list[list[Any]], list[float]], int]
+    | None = None,
     value_function: Callable[[dict[str, Any]], float] | None = None,
 ) -> SearchResult:
     """Choose a legal root action with sampled multi-step planning.
@@ -392,7 +446,7 @@ def search(
         alpha,
     )
     started = time.perf_counter()
-    roots = sampled_states(view, worlds)
+    roots = sampled_states(view, worlds, scenario_block)
     root_actions, _root_scores, root_priorities = _ranked_actions(roots[0], objective)
     root_count = min(branching, len(root_actions))
     node_count = 0
@@ -402,7 +456,9 @@ def search(
 
     def observation_key(state):
         observation = state.observe()
-        encoded = json.dumps(observation, sort_keys=True, separators=(",", ":")).encode()
+        encoded = json.dumps(
+            observation, sort_keys=True, separators=(",", ":")
+        ).encode()
         return hashlib.sha256(encoded).digest()
 
     def value(state):
@@ -422,8 +478,7 @@ def search(
         value_cache[key] = result
         return result
 
-    def choose_rollout(state):
-        actions, scores, _ = _ranked_actions(state, objective)
+    def choose_rollout(state, actions, scores):
         if rollout is None:
             return max(range(len(actions)), key=lambda i: (scores[i], -i))
         choice = rollout(state.observe(), actions, scores)
@@ -434,18 +489,21 @@ def search(
     def rollout_value(state, budget=None):
         nonlocal node_count
         for _ in range(rollout_steps):
-            if state.terminal(objective) or (
-                budget is not None and budget[0] <= 0
-            ) or (budget is None and node_count >= node_budget):
+            if (
+                state.terminal(objective)
+                or (budget is not None and budget[0] <= 0)
+                or (budget is None and node_count >= node_budget)
+            ):
                 break
-            actions, _, _ = _ranked_actions(state, objective)
-            state = state.apply(actions[choose_rollout(state)])
+            actions, scores, _ = _ranked_actions(state, objective)
+            state = state.apply(actions[choose_rollout(state, actions, scores)])
             node_count += 1
             if budget is not None:
                 budget[0] -= 1
         return value(state)
 
     if algorithm in ("uct", "puct"):
+
         class Node:
             __slots__ = (
                 "actions",
@@ -503,6 +561,7 @@ def search(
                     node.edge_visits = [0] * len(node.actions)
                 allowed = min(
                     len(node.actions),
+                    branching,
                     max(1, math.ceil(widening * ((node.visits + 1) ** alpha))),
                 )
                 unvisited = next(
@@ -583,41 +642,50 @@ def search(
     elif algorithm == "expectimax":
         root_values = [[] for _ in range(root_count)]
 
-        def maximize(state, remaining, allowance):
+        def maximize(states, remaining, allowance):
+            # An action is chosen jointly for indistinguishable observations. Only
+            # newly visible information may split the next decision.
             nonlocal node_count
-            if state.terminal(objective):
-                return value(state)
-            if remaining <= 0:
-                return rollout_value(state, [allowance])
-            if allowance <= 0:
-                return value(state)
-            actions, _, _ = _ranked_actions(state, objective)
-            actions = actions[: min(branching, len(actions), allowance)]
-            if not actions:
-                return value(state)
-            child_allowance = (allowance - len(actions)) // len(actions)
-            best_value = float("-inf")
-            for action in actions[:branching]:
-                child = state.apply(action)
-                node_count += 1
-                best_value = max(
-                    best_value,
-                    maximize(child, remaining - 1, child_allowance),
-                )
-            return value(state) if best_value == float("-inf") else best_value
+            groups = {}
+            values = {}
+            for i, state in enumerate(states):
+                if state.terminal(objective) or allowance <= 0:
+                    values[i] = value(state)
+                elif remaining <= 0:
+                    values[i] = rollout_value(state, [allowance])
+                else:
+                    groups.setdefault(observation_key(state), []).append(i)
+            for indices in groups.values():
+                moves = _ranked_actions(states[indices[0]], objective)[0][
+                    : min(branching, allowance)
+                ]
+                child_allowance = (allowance - len(moves)) // len(moves)
+                best_values = None
+                for action in moves:
+                    children = [states[i].apply(action) for i in indices]
+                    node_count += len(children)
+                    scores = maximize(children, remaining - 1, child_allowance)
+                    if best_values is None or sum(scores) > sum(best_values):
+                        best_values = scores
+                values.update(zip(indices, best_values, strict=True))
+            return [values[i] for i in range(len(states))]
 
         per_root_world = node_budget // (root_count * worlds)
         for index, action in enumerate(root_actions[:root_count]):
-            for world in roots:
-                child = world.apply(action)
-                node_count += 1
-                root_values[index].append(
-                    maximize(child, depth - 1, per_root_world - 1)
-                )
-        means = [sum(values) / len(values) if values else float("-inf") for values in root_values]
+            children = [world.apply(action) for world in roots]
+            node_count += len(children)
+            root_values[index] = maximize(children, depth - 1, per_root_world - 1)
+        means = [
+            sum(values) / len(values) if values else float("-inf")
+            for values in root_values
+        ]
         best = max(range(root_count), key=lambda i: (means[i], root_priorities[i], -i))
         details = [
-            {"action": root_actions[i], "mean_value": means[i], "samples": len(root_values[i])}
+            {
+                "action": root_actions[i],
+                "mean_value": means[i],
+                "samples": len(root_values[i]),
+            }
             for i in range(root_count)
         ]
         simulations_done = sum(len(values) for values in root_values)
@@ -658,12 +726,8 @@ def search(
                     if budget[0] <= 0 or not beam:
                         break
                 leaf_budget = budget[0] // max(1, len(beam))
-                leaf_values = [
-                    rollout_value(state, [leaf_budget]) for state in beam
-                ]
-                root_values[index].append(
-                    max(leaf_values, default=value(root))
-                )
+                leaf_values = [rollout_value(state, [leaf_budget]) for state in beam]
+                root_values[index].append(max(leaf_values, default=value(root)))
         means = [sum(row) / len(row) for row in root_values]
         best = max(range(root_count), key=lambda i: (means[i], root_priorities[i], -i))
         details = [
@@ -679,6 +743,10 @@ def search(
             "worlds": worlds,
             "depth": depth,
             "simulations": simulations_done,
+            "simulation_limit": simulations if algorithm in ("uct", "puct") else None,
+            "root_moves_visited": sum(
+                bool(d.get("visits", d.get("samples"))) for d in details
+            ),
             "branching": branching,
             "width": width,
             "nodes": node_count,

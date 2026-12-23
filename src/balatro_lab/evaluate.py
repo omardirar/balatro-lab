@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import secrets
 import statistics
 from collections import Counter, defaultdict
 from importlib.metadata import version
@@ -15,6 +16,7 @@ from jackdaw.engine.actions import (
     encode_action,
 )
 
+from . import store
 from .arena import Arena
 from .containment import invoke
 from .context import DECKS, Context
@@ -45,6 +47,42 @@ def replication_seeds(job, n):
         .upper()
         for i in range(n)
     ]
+
+
+def qualification_seeds(job, spec, pair):
+    """Freeze one external evaluation before issuing fresh non-adaptive draws."""
+    if spec.kind != "final" or spec.stake != 8 or spec.games != 128:
+        raise ValueError("Only a complete final may draw sealed seeds")
+    freeze = {
+        "split": "heldout",
+        "pair": pair,
+        "spec": spec.model_dump(),
+        "version": PROTOCOL,
+    }
+    with store.db() as c:
+        saved = c.execute("select spec from jobs where id=?", (job,)).fetchone()
+        if not saved or store.Spec.model_validate_json(saved[0]) != spec:
+            raise ValueError("Final job mismatch")
+        old = c.execute(
+            "select payload from events where job=? and kind='sealed_block'", (job,)
+        ).fetchone()
+        if old:
+            prior = json.loads(old[0])
+            values = prior.pop("seeds")
+            if prior != freeze or len(values) != 128 or len(set(values)) != 128:
+                raise ValueError("Final identity changed after draw")
+            return values
+        used = set(seeds("heldout", 128))
+        for row in c.execute("select payload from events where kind='sealed_block'"):
+            used.update(json.loads(row[0])["seeds"])
+        values = []
+        while len(values) < 128:
+            key = "H" + secrets.token_hex(4)[:7].upper()
+            if key not in used:
+                values.append(key)
+                used.add(key)
+        store.record(c, job, "sealed_block", freeze | {"seeds": values})
+        return values
 
 
 def qualification():
@@ -84,11 +122,20 @@ def play(args, tape=None, *, policy=None):
             else policy(arena.observe())
             if policy is not None
             else decide(
-                arena.observe(), program, spec.objective, not swapped, net, examples
+                arena.observe(),
+                program,
+                spec.objective,
+                not swapped,
+                net,
+                examples,
+                learning=collect and spec.training.target == "continuation",
+                scenario=spec.scenario,
             )
         )
         if policy is not None and arena.game.check(act) is not None:
-            raise ValueError("Policy selected an action illegal in the trusted live state")
+            raise ValueError(
+                "Policy selected an action illegal in the trusted live state"
+            )
         swapped = isinstance(act, SwapJokersRight)
         ante = arena.game.ante
         arena.step(act)
@@ -244,6 +291,24 @@ def compare(base, trial, objective):
     down = sum(x < 0 for x in d)
     n = up + down
     p = min(1, 2 * sum(math.comb(n, i) for i in range(min(up, down) + 1)) / 2**n)
+    # Test the paired mean for Endless. Count assignment signs exactly for the
+    # bounded integer differences, retaining the sign test as a diagnostic.
+    mean_p = p
+    if objective == "endless" and any(d):
+        if len(d) <= 128:
+            mass = Counter({0: 1})
+            for diff in d:
+                if diff:
+                    nxt = Counter()
+                    for previous, count in mass.items():
+                        nxt[previous + diff] += count
+                        nxt[previous - diff] += count
+                    mass = nxt
+            mean_p = sum(
+                count for diff, count in mass.items() if abs(diff) >= abs(sum(d))
+            ) / sum(mass.values())
+        else:
+            mean_p = math.erfc(abs(sum(d)) / math.sqrt(2 * sum(x * x for x in d)))
     spread = statistics.stdev(d) if len(d) > 1 else 0.0
     delta = statistics.mean(d)
     if spread == 0:
@@ -296,21 +361,35 @@ def compare(base, trial, objective):
         "better": up,
         "worse": down,
         "sign_p": p,
-        "regression": down > up and p < 0.05,
-        "retain": up > down and p < 0.05 and sum(d) > 0,
+        "mean_p": mean_p,
+        "test": "paired sign"
+        if objective == "gold"
+        else "paired mean sign-flip"
+        if len(d) <= 128
+        else "paired mean normal approximation",
+        "regression": delta < 0 and mean_p < 0.05,
+        "retain": delta > 0 and mean_p < 0.05,
         "baseline": summary(base),
         "candidate": summary(trial),
     }
 
 
 def universal_gate(job, spec, base, trial, model, base_model):
-    """Screen a local winner against the same baseline on every configuration."""
+    """Legacy diagnostic only. Selection requires competition.advance."""
+    from . import competition as lab
+
+    record_once(
+        job,
+        "diagnostic_pair",
+        baseline=lab.builtin(spec.objective, base, base_model)["id"],
+        candidate=lab.builtin(spec.objective, trial, model)["id"],
+    )
     completed = {
         (e["payload"]["deck"], e["payload"]["stake"]): e["payload"]
         for e in events(job, "transfer", 120)
     }
     cells = [(deck, stake) for deck in DECKS for stake in range(1, 9)]
-    seedset = seeds("development", 128)[-4:]
+    blocks = {(d, s): lab.block(job, "diagnostic", d, s, 4) for d, s in cells}
     for chunk in batched([cell for cell in cells if cell not in completed], 4):
         items = [
             (
@@ -322,7 +401,7 @@ def universal_gate(job, spec, base, trial, model, base_model):
             )
             for deck, stake in chunk
             for program, weights in ((base, base_model), (trial, model))
-            for seed in seedset
+            for seed in blocks[deck, stake]
         ]
         games = (game for game, _ in batch(spec, items))
         for (deck, stake), rows in zip(chunk, batched(games, 8), strict=True):
@@ -330,7 +409,7 @@ def universal_gate(job, spec, base, trial, model, base_model):
             payload = {
                 "deck": deck,
                 "stake": stake,
-                "seeds": seedset,
+                "seeds": blocks[deck, stake],
                 "results": result,
             }
             log(job, "transfer", **payload)
@@ -344,7 +423,8 @@ def universal_gate(job, spec, base, trial, model, base_model):
         "configurations": len(cells),
         "pairs_per_configuration": 4,
         "negative_cells": losses,
-        "passed": not losses,
+        "passed": not losses
+        and any(p["results"]["delta"] > 0 for p in completed.values()),
     }
 
 
@@ -354,7 +434,31 @@ def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication
         raise ValueError("Final protocol requires 128 games at stake 8")
     if replication is not None and split != "development":
         raise ValueError("Replication requires development")
-    seedset = replication_seeds(job, spec.games) if replication else seeds(split, spec.games)
+    from . import competition as lab
+
+    parent = store.events(job, "incumbent", 1)
+    current = parent[0]["payload"] if parent else {}
+    use_pair = (
+        spec.kind == "cycle" and (spec.universal or current.get("id") or replication)
+    ) or (spec.kind == "benchmark" and current.get("id"))
+    seedset = (
+        replication_seeds(job, spec.games)
+        if replication
+        else lab.block(job, "screen", spec.deck, spec.stake, spec.games)
+        if use_pair
+        else qualification_seeds(
+            job,
+            spec,
+            lab.digest(
+                [
+                    lab.builtin(spec.objective, base, base_model)["id"],
+                    lab.builtin(spec.objective, trial, model)["id"],
+                ]
+            ),
+        )
+        if split == "heldout"
+        else seeds(split, spec.games)
+    )
     record_once(
         job,
         "protocol",
@@ -364,10 +468,30 @@ def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication
         split=split,
         seeds=seedset,
         baseline=base.model_dump(),
+        baseline_kind=current.get("kind", "program")
+        if use_pair and not replication
+        else "program",
+        parent_id=current.get("id") if use_pair and not replication else None,
         base_model=base_model,
         candidate=trial.model_dump(),
         model=model,
     )
+    if use_pair:
+        if replication:
+            frozen = lab.prior(replication, spec.objective)
+            baseline, candidate = frozen["baseline"], frozen["candidate"]
+        else:
+            baseline = (
+                lab.resolve(current, spec.objective)
+                if current
+                else lab.builtin(spec.objective, base, base_model)
+            )
+            candidate = lab.builtin(spec.objective, trial, model)
+        result = lab.contest(
+            job, spec, baseline, candidate, seedset=seedset, replication=replication
+        )
+        record_once(job, "results", split=split, **result)
+        return result
     previous = {
         (e["payload"]["side"], e["payload"]["seed"]): e["payload"]
         for e in events(job, "game", 1000)
@@ -403,15 +527,5 @@ def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication
         from .portfolio import adjust_comparison
 
         results = adjust_comparison(job, results)
-    if replication:
-        results["local_retain"] = results["retain"]
-        results["retain"] = False
-    elif spec.universal and spec.kind == "cycle":
-        results["local_retain"] = results["retain"]
-        if results["local_retain"]:
-            results["transfer"] = universal_gate(
-                job, spec, base, trial, model, base_model
-            )
-            results["retain"] = results["transfer"]["passed"]
     record_once(job, "results", split=split, **results)
     return results

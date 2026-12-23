@@ -79,9 +79,11 @@ def programme(
 ):
     from balatro_lab import library
 
-    return library.programme(limit, before) | {"portfolio": portfolio.snapshot()} | {
-        "matches": library.search(q, 10) if q else []
-    }
+    return (
+        library.programme(limit, before)
+        | {"portfolio": portfolio.snapshot()}
+        | {"matches": library.search(q, 10) if q else []}
+    )
 
 
 @router.get("/health")
@@ -118,11 +120,16 @@ def status():
 def inference_status(interval):
     info = {"available": False, "model": ollama.MODEL, "loaded": None}
     try:
+        profiles = ollama.profiles()
+        info.update(model=profiles["planner"], profiles=profiles)
         with ollama.local_client(timeout=2) as client:
-            info["digest"] = ollama.model_digest(client)
+            info["digest"] = ollama.model_digest(client, info["model"])
             info["available"] = True
             active = ollama.response(client, "/api/ps").get("models", [])
-            match = next((r for r in active if r.get("name") == ollama.MODEL), None)
+            info["resident"] = [
+                r["name"] for r in active if r.get("name") in ollama.MODELS
+            ]
+            match = next((r for r in active if r.get("name") == info["model"]), None)
             info["loaded"] = match is not None
             if match:
                 info.update(

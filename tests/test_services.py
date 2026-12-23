@@ -117,6 +117,8 @@ def test_unit_layout():
 
 
 def test_install_restarts_private_relays_for_code_deploy(monkeypatch, tmp_path):
+    monkeypatch.setattr(services, "DATA", tmp_path)
+    (tmp_path / "research.db").touch()
     units = tmp_path / "units"
     units.mkdir()
     monkeypatch.setattr(services, "UNITS", units)
@@ -179,3 +181,57 @@ def test_gpu_decimal_and_missing_sensors(monkeypatch):
     assert (
         health.gpu_status()["gpu"] == 35 and health.gpu_status()["temperature"] is None
     )
+
+
+def test_snapshot_includes_versions_and_restores_only_to_fresh_path(
+    tmp_path, monkeypatch
+):
+    from scripts import snapshot
+
+    monkeypatch.setattr(store, "HOME", tmp_path / "lab")
+    store.init()
+    job = store.submit(store.Spec())
+    store.log(job, "mock", evidence=True)
+    (store.HOME / "weights.pt").write_bytes(b"checked")
+    backup = tmp_path / "backup"
+    snapshot.snapshot(store.HOME, backup)
+    restored = tmp_path / "restored"
+    snapshot.restore(backup, restored)
+    monkeypatch.setattr(store, "HOME", restored)
+    assert store.events(job, "mock")[0]["payload"]["evidence"]
+    with pytest.raises(FileExistsError):
+        snapshot.restore(backup, restored)
+    (backup / "data" / "weights.pt").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="digest"):
+        snapshot.restore(backup, tmp_path / "rejected")
+
+
+def test_probe_makes_only_the_isolated_ledger_writable(monkeypatch, tmp_path):
+    import sys
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "qualified.json").write_text("{}")
+    monkeypatch.setattr(services, "ROOT", tmp_path)
+    monkeypatch.setattr(services, "DATA", data)
+    monkeypatch.setattr(services, "UNITS", tmp_path / "units")
+    monkeypatch.setattr(services, "RUNTIME", tmp_path / "runtime")
+    monkeypatch.setattr(services, "systemctl", lambda *a: None)
+    monkeypatch.setattr(services.subprocess, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / ".venv"))
+    monkeypatch.setattr(services, "checked", lambda *a: "123")
+    monkeypatch.setattr("balatro_lab.evaluate.qualification", lambda: "qualified.json")
+    observed = []
+    orig = services.write
+
+    def capture(path, text):
+        if path.name.endswith("probe.service"):
+            observed.append(text)
+        orig(path, text)
+
+    monkeypatch.setattr(services, "write", capture)
+    services.probe(False, soak_hours=72)
+    unit = observed[0]
+    assert "balatro_lab.acceptance --soak-hours 72" in unit
+    for prefix in ("ReadWritePaths=", "BindPaths=", "LAB_HOME="):
+        assert prefix + str(data) + "/probe-" in unit

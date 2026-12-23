@@ -38,7 +38,8 @@ class TrainingOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     representation: Literal["full", "mechanics"] = "full"
     loss: Literal["imitation", "ranking"] = "imitation"
-    target: Literal["terminal", "progress"] = "terminal"
+    target: Literal["terminal", "progress", "continuation"] = "continuation"
+    inference: Literal["combined", "policy", "value"] = "combined"
 
 
 class Spec(BaseModel):
@@ -56,6 +57,7 @@ class Spec(BaseModel):
     lr: float = Field(0.003, ge=0.00001, le=0.05)
     device: Literal["auto", "cpu", "cuda"] = "auto"
     model: int | None = Field(None, gt=0)
+    scenario: str = Field(default="", max_length=16, pattern="^[a-f0-9]*$")
     priority: int = Field(1, ge=0, le=5)
     after: int | None = Field(None, gt=0)
     delay: int = Field(0, ge=0, le=86400)
@@ -215,7 +217,10 @@ def cancel(job):
 
 
 def fail(c, row, error):
-    retry = row["attempt"] <= Spec.model_validate_json(row["spec"]).retries
+    failures = c.execute(
+        "select count(*) from events where job=? and kind='retry'", (row["id"],)
+    ).fetchone()[0]
+    retry = failures < Spec.model_validate_json(row["spec"]).retries
     state = "queued" if retry else "failed"
     record(
         c,
@@ -225,8 +230,18 @@ def fail(c, row, error):
     )
     c.execute(
         "update jobs set status=?,due=? where id=?",
-        (state, time.time() + 2 ** row["attempt"], row["id"]),
+        (state, time.time() + 2 ** (failures + 1), row["id"]),
     )
+    if not retry:
+        from . import autonomy, incumbent
+
+        current = c.execute("select job,mode from research_session").fetchone()
+        if current["job"] == row["id"] and current["mode"] == "running":
+            autonomy.failure(c, error)
+        watch = incumbent.latest(c, row["id"], "watch")
+        if watch:
+            incumbent.rollback(c, watch, "Monitoring failed after retries")
+        c.execute("update control set schedule=null")
 
 
 def recover():
@@ -253,6 +268,13 @@ def claim():
         ).fetchone()
         if not row:
             return
+        if c.execute(
+            "select 1 from research_session where job=?", (row["id"],)
+        ).fetchone():
+            from .autonomy import admission
+
+            if not admission(c):
+                return
         c.execute(
             "update jobs set status='running',attempt=attempt+1 where id=?",
             (row["id"],),

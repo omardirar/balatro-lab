@@ -1,4 +1,4 @@
-const CACHE = "balatro-lab-shell-v1";
+const CACHE = "balatro-lab-shell-v2";
 const ASSETS = new Map([
   ["/lab/", "text/html"],
   ["/lab/app.js", "javascript"],

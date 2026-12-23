@@ -64,6 +64,10 @@ export function Direction({ live }) {
       }
     >
       {s?.error && <p role="alert">{s.error}</p>}
+      {s?.phase === "attention" && <strong>Research paused. Resolve the reported issue before resuming.</strong>}
+      {s?.retry_at > Date.now()/1000 && <small>Next attempt · {new Date(s.retry_at*1000).toLocaleString("en-GB")}</small>}
+      {exp?.pairs != null && <div className="row"><span>{title(exp.measured_stage)} · verified pairs</span><strong>{exp.pairs} / {exp.total}</strong></div>}
+      {exp?.at && <small>Last recorded progress · {new Date(exp.at*1000).toLocaleString("en-GB")}</small>}
       {p ? (
         <>
           <div className="tags">
@@ -132,6 +136,7 @@ export function Direction({ live }) {
         <h3>
           {!s
             ? "Waiting for the research ledger…"
+            : s.phase === "monitoring" ? "Checking the newly promoted player"
             : s.mode === "running"
               ? "Waiting for Qwen’s first recorded decision."
               : "Start research to let Qwen select the next experiment."}

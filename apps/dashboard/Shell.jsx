@@ -61,7 +61,8 @@ export default function Shell() {
           <div className="micro">System status</div>
           <Services live={live} health={health} />
           <div className="engine">
-            Qwen 3.5 · 9B<small>Local inference</small>
+            {health.data?.ollama?.resident?.join(" · ") || health.data?.ollama?.model || "Research model"}
+            <small>{health.data?.ollama?.resident?.length ? "Loaded locally" : "Configured planner"}</small>
           </div>
         </div>
       </aside>

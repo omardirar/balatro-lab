@@ -31,9 +31,7 @@ def test_planning_worlds_are_deterministic_independent_and_public_only():
     visible = worlds[0].observe()
     assert visible["game"]["ante"] == view["game"]["ante"]
     assert visible["blind"]["chips"] == view["blind"]["chips"]
-    assert [c["front"] for c in visible["hand"]] == [
-        c["front"] for c in view["hand"]
-    ]
+    assert [c["front"] for c in visible["hand"]] == [c["front"] for c in view["hand"]]
 
 
 def test_planning_action_transitions_are_legal_and_do_not_mutate_parent():
@@ -70,8 +68,7 @@ def test_chance_transitions_use_independent_sampled_futures():
     )
     outcomes = planning.sampled_transitions(view, discard, 24)
     hands = {
-        tuple(card["front"] for card in state.observe()["hand"])
-        for state in outcomes
+        tuple(card["front"] for card in state.observe()["hand"]) for state in outcomes
     }
     assert len(hands) > 1
     assert len({state.state_hash() for state in outcomes}) == len(outcomes)
@@ -118,8 +115,9 @@ def test_multi_step_search_algorithms_return_host_legal_actions(algorithm):
         branching=2,
         node_budget=48,
         rollout_steps=1,
-        value_function=lambda observation: leaves.append(observation)
-        or observation["game"]["ante"] * 100,
+        value_function=lambda observation: (
+            leaves.append(observation) or observation["game"]["ante"] * 100
+        ),
     )
     assert result.action in root.legal_actions()
     assert result.metrics["algorithm"] == algorithm
@@ -150,7 +148,9 @@ def test_stochastic_search_covers_each_root_action_with_equal_world_samples(algo
     assert result.metrics["nodes"] == 24
     assert len(result.metrics["root_actions"]) == 3
     assert all(row["samples"] == 2 for row in result.metrics["root_actions"])
-    assert all(math.isfinite(row["mean_value"]) for row in result.metrics["root_actions"])
+    assert all(
+        math.isfinite(row["mean_value"]) for row in result.metrics["root_actions"]
+    )
 
 
 def test_mcts_uses_bounded_rollout_policy_on_sampled_observations():
@@ -176,7 +176,9 @@ def test_mcts_uses_bounded_rollout_policy_on_sampled_observations():
         rollout_steps=1,
         rollout=rollout,
     )
-    assert result.action in planning.PlanningState.from_observation(view).legal_actions()
+    assert (
+        result.action in planning.PlanningState.from_observation(view).legal_actions()
+    )
     assert observed
 
 
@@ -207,12 +209,14 @@ def test_tree_search_reuses_only_matching_public_information_states(algorithm):
 
     assert result.action in legal
     assert result.metrics["nodes"] <= 128
-    assert sum(row["visits"] for row in result.metrics["root_actions"]) == result.metrics[
-        "simulations"
-    ]
+    assert (
+        sum(row["visits"] for row in result.metrics["root_actions"])
+        == result.metrics["simulations"]
+    )
     assert result.metrics["simulations"] > 1
 
 
+@pytest.mark.native
 def test_prototype_cannot_import_planning_or_simulator_internals():
     source = """def decide(*args):
     for name in ('balatro_lab.planning', 'jackdaw.core', 'balatro_lab.evaluate'):

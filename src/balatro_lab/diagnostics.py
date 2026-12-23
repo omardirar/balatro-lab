@@ -9,7 +9,7 @@ from contextlib import ExitStack
 
 from . import store, worker
 from .containment import single
-from .ollama import local_client, model_digest
+from .ollama import ROLES, local_client, model_digest, profiles
 
 
 def probe(cuda=False):
@@ -67,7 +67,16 @@ def check(cycle=False):
         raise RuntimeError("Unexpected IPv4 access")
     assert not os.access(root / "src/balatro_lab/worker.py", os.W_OK)
     with local_client() as client:
-        status["ollama_digest"] = model_digest(client)
+        settings = profiles()
+        digests = {
+            model: model_digest(client, model)
+            for model in sorted({settings[role] for role in ROLES})
+        }
+        status["ollama_digest"] = digests[settings["planner"]]
+        status["roles"] = {
+            role: {"model": settings[role], "digest": digests[settings[role]]}
+            for role in ROLES
+        }
         assert client.post("/api/pull", json={}).status_code == 404
     print("Coordinator", json.dumps(status), flush=True)
     info = probe(True)

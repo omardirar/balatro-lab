@@ -14,6 +14,7 @@ def context():
             + records.DEVELOPMENT
             + " order by e.id desc limit 1"
         ).fetchone()
+        outcomes = list(records.outcomes(c, limit=8))
         failed = [
             r[0]
             for r in c.execute(
@@ -26,7 +27,13 @@ def context():
     return {
         "development": measured[:6],
         "weakest_measured": records.weakest(measured, 3),
-        "failed": failed,
+        "failed": sorted(
+            set(failed) | {r["job"] for r in outcomes if r["status"] == "failed"}
+        ),
+        "host_decisions": [
+            {k: r[k] for k in ("job", "status", "effect", "lifecycle")}
+            for r in outcomes
+        ],
         "active_proposal": {
             "job": proposal["id"],
             "text": json.loads(proposal["payload"])["hypothesis"],

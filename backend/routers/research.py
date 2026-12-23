@@ -33,7 +33,10 @@ def stop(job: int):
 def autonomy(spec: s.Spec | None = None):
     if spec and (spec.kind != "cycle" or spec.after or spec.model):
         raise HTTPException(422, "Schedule independent cycles only")
-    schedule(spec)
+    try:
+        schedule(spec)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"enabled": bool(spec)}
 
 
@@ -76,12 +79,19 @@ def jobs(before: int | None = None):
 
 @router.get("/monitor")
 def monitor():
-    with s.db() as c:
+    with s.read() as c:
         control = c.execute("select * from control").fetchone()
+        state = dict(
+            c.execute(
+                "select mode,phase,failures,retry_at,error from research_session"
+            ).fetchone()
+        )
     sample = latest() or gpu_status()
     return {
         "worker": time.time() - control["heartbeat"] < 8,
-        "autonomy": bool(control["schedule"]),
+        "autonomy": state["mode"] == "running",
+        "research": state,
+        "scheduled": bool(control["schedule"]),
         "schedule": json.loads(control["schedule"]) if control["schedule"] else None,
         "agent": MODEL,
         "cpu": psutil.cpu_percent(interval=0.08),

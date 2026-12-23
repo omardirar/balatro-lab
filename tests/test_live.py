@@ -140,6 +140,7 @@ def test_linked_revisions_and_reaping(monkeypatch):
     assert not list(children)
 
 
+@pytest.mark.native
 def test_sandbox_alternate_training_and_diverse_search(tmp_path, monkeypatch):
     from balatro_lab import train
     from balatro_lab.evaluate import batch

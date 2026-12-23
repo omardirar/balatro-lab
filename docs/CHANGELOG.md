@@ -1,5 +1,11 @@
 # Changelog
 
+## Autonomous research · 23 December 2026
+
+* Added [shared promotion checks](AUTONOMY.md), immutable player references, disjoint development blocks, post-promotion rollback and private qualification draws.
+* Added counterfactual reranker training, game-level validation and resumable examples.
+* Added stage and resource monitoring, operator snapshots, a portable check and a separate workstation trial.
+
 ## 19 December 2026
 
 * Added a host-only multi-step planning adapter built from public observations and independently sampled futures, with UCT, PUCT, sampled expectimax, bounded beam search, sandboxed rollout/value callbacks, and legal-action verification.

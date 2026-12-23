@@ -1,6 +1,6 @@
 # Advanced Balatro research portfolio
 
-The scientist chooses work from evidence, not from a fixed winning algorithm. The host tracks development outcomes by family and supplies an adaptive allocation recommendation. A new family remains available when the existing taxonomy misses a useful idea. A promising result moves through replication, ablation, transfer, and independent qualification; a Qwen review alone cannot qualify or promote it.
+The host tracks development evidence, runtime cost and repeated failures by family. The planner can explore new mechanisms or derive candidates from promising experiments. The host prioritises recovery, comparison, confirmation, transfer and monitoring. A model review has no promotion authority. Independent qualification remains operator-controlled.
 
 ## Research families
 

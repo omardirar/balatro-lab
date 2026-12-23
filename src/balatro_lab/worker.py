@@ -12,13 +12,21 @@ from concurrent.futures import ThreadPoolExecutor
 
 import psutil
 
-from . import autonomy, library, notebook
+from . import autonomy, incumbent, library, notebook
 from .health import Monitor
 from .store import HOME, ROOT, Spec, claim, db, enqueue, fail, init, record, recover
 
 
 def schedule(spec):
     with db() as c:
+        if (
+            spec
+            and c.execute("select mode from research_session").fetchone()[0]
+            != "stopped"
+        ):
+            raise ValueError(
+                "Stop autonomous research before setting a legacy schedule"
+            )
         c.execute(
             "update control set schedule=?", (spec.model_dump_json() if spec else None,)
         )
@@ -59,11 +67,63 @@ def reap_sandboxes():
             return
 
 
+def continue_stage(c, job):
+    """A long validated run may span at most six worker slices."""
+    count = c.execute(
+        "select count(*) from events where job=? and kind='continuation'", (job,)
+    ).fetchone()[0]
+    new = c.execute(
+        """select count(*) from events where job=? and kind in
+        ('validation_game','selfplay','study_game','game','checkpoint')
+        and id>(select coalesce(max(id),0) from events where job=? and kind='running')""",
+        (job, job),
+    ).fetchone()[0]
+    if count >= 5 or not new:
+        return False
+    record(c, job, "continuation", {"slice": count + 1, "verified_records": new})
+    c.execute("update jobs set status='queued',due=? where id=?", (time.time(), job))
+    return True
+
+
+def allocation(c, job, seconds):
+    """Assign elapsed time once, splitting mandatory validation from discovery."""
+    direction = incumbent.latest(c, job, "direction")
+    if incumbent.latest(c, job, "watch") or direction.get("operation") == "replicate":
+        return {"validation": seconds}
+    if not direction:
+        return {}
+    start = time.time() - seconds
+    first = c.execute(
+        "select min(created) from events where job=? and kind='gate_progress'", (job,)
+    ).fetchone()[0]
+    end = c.execute(
+        "select max(created) from events where job=? and kind='gate_decision'", (job,)
+    ).fetchone()[0]
+    validation = (
+        0
+        if not first
+        else max(0, min(seconds, (end or time.time()) - max(first, start)))
+    )
+    group = (
+        "diagnostics"
+        if direction.get("stage") in ("ablation", "generalisation")
+        or direction.get("family") in ("runtime", "evaluation", "transfer")
+        else "discovery"
+    )
+    return {"validation": validation, group: seconds - validation}
+
+
 def run_one(job, spec, monitor=None):
     path = HOME / f"worker-{job}.log"
     started = time.monotonic()
     error = None
     peak = 0
+    gpu_peak = 0
+    gpu_use = []
+    last_progress = started
+    last_event = 0
+    cancelled = False
+    disk_start = psutil.disk_usage(HOME).free
     consumed = resource.getrusage(resource.RUSAGE_CHILDREN)
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "a") as out:
@@ -119,6 +179,10 @@ def run_one(job, spec, monitor=None):
                                 pass
                 if monitor:
                     monitor.update()
+                    sample = getattr(monitor, "info", {})
+                    gpu_peak = max(gpu_peak, sample.get("used") or 0)
+                    if sample.get("gpu") is not None:
+                        gpu_use.append(sample["gpu"])
                 with db() as c:
                     c.execute("update control set heartbeat=?", (time.time(),))
                     if (
@@ -127,8 +191,19 @@ def run_one(job, spec, monitor=None):
                         ).fetchone()[0]
                         == "cancelled"
                     ):
-                        return
-                if time.monotonic() - started > spec.timeout:
+                        cancelled = True
+                        break
+                    last = c.execute(
+                        "select coalesce(max(id),0) from events where job=?", (job,)
+                    ).fetchone()[0]
+                    if last != last_event:
+                        last_event = last
+                        last_progress = time.monotonic()
+                if time.monotonic() - last_progress > 900:
+                    error = "No verified stage progress in 15 minutes"
+                if psutil.disk_usage(HOME).free < 1024**3:
+                    error = "Less than 1 GiB free disk"
+                if not error and time.monotonic() - started > spec.timeout:
                     error = "Exceeded wall time"
                 try:
                     p = psutil.Process(child.pid)
@@ -160,8 +235,6 @@ def run_one(job, spec, monitor=None):
             child.wait()
     with db() as c:
         row = c.execute("select * from jobs where id=?", (job,)).fetchone()
-        if row["status"] != "running":
-            return
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         record(
             c,
@@ -169,38 +242,57 @@ def run_one(job, spec, monitor=None):
             "usage",
             {
                 "seconds": time.monotonic() - started,
+                "allocation": allocation(c, job, time.monotonic() - started),
                 "peak_sampled_rss": peak or None,
+                "peak_device_mib": gpu_peak or None,
+                "device_utilization_pct": sum(gpu_use) / len(gpu_use)
+                if gpu_use
+                else None,
                 "cpu_seconds": usage.ru_utime
                 + usage.ru_stime
                 - consumed.ru_utime
                 - consumed.ru_stime,
                 "attempt": row["attempt"],
+                "cancelled": cancelled or row["status"] == "cancelled",
+                "disk_growth": max(0, disk_start - psutil.disk_usage(HOME).free),
             },
         )
+        if row["status"] != "running":
+            return
+        session = c.execute("select job,mode from research_session").fetchone()
+        active = session["job"] == job and session["mode"] == "running"
         if child.returncode or error:
             with path.open("rb") as source:
                 source.seek(max(0, path.stat().st_size - 3000))
                 tail = source.read(3000).decode(errors="replace")
+            if (
+                error == "Exceeded wall time"
+                and active
+                and spec.universal
+                and continue_stage(c, job)
+            ):
+                return
             fail(c, row, error or tail or f"Exit {child.returncode}")
-            if row["attempt"] > spec.retries and spec.kind in ("cycle", "prototype"):
-                from .records import public_error
-
-                c.execute(
-                    """update research_session set phase='recovering',error=?,
-                    retry_at=?,failures=failures+1 where job=? and mode='running'""",
-                    (
-                        public_error(error or tail or "Experiment failed"),
-                        time.time() + 30,
-                        job,
-                    ),
-                )
-                c.execute("update control set schedule=null")
         else:
             c.execute("update jobs set status='done' where id=?", (job,))
-            record(c, job, "done", {"seconds": time.monotonic() - started})
+            incumbent.finish(c, job, spec)
+            failed = incumbent.latest(c, job, "study_result").get("failed")
+            if active:
+                if failed:
+                    autonomy.failure(c, "Prototype exhausted its repair budget")
+                else:
+                    c.execute(
+                        "update research_session set failures=0,error=null,retry_at=0 where id=1"
+                    )
+            record(
+                c,
+                job,
+                "done",
+                {"seconds": time.monotonic() - started, "measured": not failed},
+            )
 
 
-def main(once=False):
+def main(once=False, *, boundary=None):
     if not once:
         # PID 1 in a private PID namespace must explicitly handle termination.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -230,6 +322,8 @@ def main(once=False):
             notebook.initialize()
         monitor = None if once else Monitor()
         while True:
+            if boundary and boundary():
+                return
             reap_sandboxes()
             if monitor:
                 monitor.update()
@@ -242,22 +336,30 @@ def main(once=False):
                         "Notebook update failed. Research ledger remains separate."
                     )
                 next_notes = time.monotonic() + 60
-            refill()
-            if not once:
-                future = planner.submit(autonomy.refill)
-                while not future.done():
-                    with db() as c:
-                        c.execute("update control set heartbeat=?", (time.time(),))
-                    monitor.update()
-                    time.sleep(0.5)
-                future.result()
-            else:
-                autonomy.refill()
-            task = claim()
-            if task:
-                run_one(*task, monitor=monitor)
-                next_notes = 0
-            elif not once:
+            with (HOME / "admission.lock").open("a") as permit:
+                try:
+                    fcntl.flock(permit, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if once:
+                        return
+                    time.sleep(1)
+                    continue
+                refill()
+                if not once:
+                    future = planner.submit(autonomy.refill)
+                    while not future.done():
+                        with db() as c:
+                            c.execute("update control set heartbeat=?", (time.time(),))
+                        monitor.update()
+                        time.sleep(0.5)
+                    future.result()
+                else:
+                    autonomy.refill()
+                task = claim()
+                if task:
+                    run_one(*task, monitor=monitor)
+                    next_notes = 0
+            if not task and not once:
                 time.sleep(1)
             if once:
                 return
