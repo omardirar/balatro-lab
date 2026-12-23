@@ -1,6 +1,7 @@
 """Local Qwen only. No redirects, proxies, model-selected URLs or tool execution."""
 
 import os
+import time
 from contextlib import contextmanager
 
 import httpx
@@ -154,7 +155,21 @@ def ask(job, prompt, schema, validate=None):
         }
         for attempt in range(3):
             log(job, "prompt", digest=digest, request=body, role=role, attempt=attempt)
-            raw = complete(client, body)
+            start = time.monotonic()
+            try:
+                raw = complete(client, body)
+            finally:
+                log(
+                    job,
+                    "inference_cost",
+                    schema=schema.__name__,
+                    model=model,
+                    digest=digest,
+                    role=role,
+                    seconds=time.monotonic() - start,
+                    attempt=attempt,
+                    warm=bool(body["keep_alive"]),
+                )
             log(job, "reply", text=raw)
             try:
                 obj = schema.model_validate(strict_loads(raw))

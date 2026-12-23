@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import secrets
 import statistics
 from collections import Counter, defaultdict
 from importlib.metadata import version
@@ -46,6 +47,42 @@ def replication_seeds(job, n):
         .upper()
         for i in range(n)
     ]
+
+
+def qualification_seeds(job, spec, pair):
+    """Freeze one external evaluation before issuing fresh non-adaptive draws."""
+    if spec.kind != "final" or spec.stake != 8 or spec.games != 128:
+        raise ValueError("Only a complete final may draw sealed seeds")
+    freeze = {
+        "split": "heldout",
+        "pair": pair,
+        "spec": spec.model_dump(),
+        "version": PROTOCOL,
+    }
+    with store.db() as c:
+        saved = c.execute("select spec from jobs where id=?", (job,)).fetchone()
+        if not saved or store.Spec.model_validate_json(saved[0]) != spec:
+            raise ValueError("Final job mismatch")
+        old = c.execute(
+            "select payload from events where job=? and kind='sealed_block'", (job,)
+        ).fetchone()
+        if old:
+            prior = json.loads(old[0])
+            values = prior.pop("seeds")
+            if prior != freeze or len(values) != 128 or len(set(values)) != 128:
+                raise ValueError("Final identity changed after draw")
+            return values
+        used = set(seeds("heldout", 128))
+        for row in c.execute("select payload from events where kind='sealed_block'"):
+            used.update(json.loads(row[0])["seeds"])
+        values = []
+        while len(values) < 128:
+            key = "H" + secrets.token_hex(4)[:7].upper()
+            if key not in used:
+                values.append(key)
+                used.add(key)
+        store.record(c, job, "sealed_block", freeze | {"seeds": values})
+        return values
 
 
 def qualification():
@@ -338,13 +375,21 @@ def compare(base, trial, objective):
 
 
 def universal_gate(job, spec, base, trial, model, base_model):
-    """Screen a local winner against the same baseline on every configuration."""
+    """Legacy diagnostic only. Selection requires competition.advance."""
+    from . import competition as lab
+
+    record_once(
+        job,
+        "diagnostic_pair",
+        baseline=lab.builtin(spec.objective, base, base_model)["id"],
+        candidate=lab.builtin(spec.objective, trial, model)["id"],
+    )
     completed = {
         (e["payload"]["deck"], e["payload"]["stake"]): e["payload"]
         for e in events(job, "transfer", 120)
     }
     cells = [(deck, stake) for deck in DECKS for stake in range(1, 9)]
-    seedset = seeds("development", 128)[-4:]
+    blocks = {(d, s): lab.block(job, "diagnostic", d, s, 4) for d, s in cells}
     for chunk in batched([cell for cell in cells if cell not in completed], 4):
         items = [
             (
@@ -356,7 +401,7 @@ def universal_gate(job, spec, base, trial, model, base_model):
             )
             for deck, stake in chunk
             for program, weights in ((base, base_model), (trial, model))
-            for seed in seedset
+            for seed in blocks[deck, stake]
         ]
         games = (game for game, _ in batch(spec, items))
         for (deck, stake), rows in zip(chunk, batched(games, 8), strict=True):
@@ -364,7 +409,7 @@ def universal_gate(job, spec, base, trial, model, base_model):
             payload = {
                 "deck": deck,
                 "stake": stake,
-                "seeds": seedset,
+                "seeds": blocks[deck, stake],
                 "results": result,
             }
             log(job, "transfer", **payload)
@@ -378,7 +423,8 @@ def universal_gate(job, spec, base, trial, model, base_model):
         "configurations": len(cells),
         "pairs_per_configuration": 4,
         "negative_cells": losses,
-        "passed": not losses,
+        "passed": not losses
+        and any(p["results"]["delta"] > 0 for p in completed.values()),
     }
 
 
@@ -400,6 +446,17 @@ def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication
         if replication
         else lab.block(job, "screen", spec.deck, spec.stake, spec.games)
         if use_pair
+        else qualification_seeds(
+            job,
+            spec,
+            lab.digest(
+                [
+                    lab.builtin(spec.objective, base, base_model)["id"],
+                    lab.builtin(spec.objective, trial, model)["id"],
+                ]
+            ),
+        )
+        if split == "heldout"
         else seeds(split, spec.games)
     )
     record_once(
@@ -411,6 +468,9 @@ def evaluate(job, spec, base, trial, model=None, base_model=None, *, replication
         split=split,
         seeds=seedset,
         baseline=base.model_dump(),
+        baseline_kind=current.get("kind", "program")
+        if use_pair and not replication
+        else "program",
         parent_id=current.get("id") if use_pair and not replication else None,
         base_model=base_model,
         candidate=trial.model_dump(),

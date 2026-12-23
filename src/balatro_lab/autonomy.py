@@ -98,6 +98,8 @@ def session(conn):
                     "select payload from events where id=?", (stages["gate_progress"],)
                 ).fetchone()[0]
             )["stage"]
+        if "watch" in stages and found[0] == "running" and row["mode"] == "running":
+            row["phase"] = "monitoring"
         if "study_design" in stages:
             stages["proposal"] = stages["study_design"]
         for kind in ("proposal", "finding", "study_review"):
@@ -115,6 +117,11 @@ def session(conn):
     ).fetchone()
     if last:
         row["latest_finding"] = {"job": last["job"], **json.loads(last["payload"])}
+        if incumbent.latest(conn, last["job"], "gate_decision"):
+            row["latest_finding"]["retained"] = bool(
+                incumbent.latest(conn, last["job"], "promotion")
+                and not incumbent.latest(conn, last["job"], "withdrawn")
+            )
     return row
 
 

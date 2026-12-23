@@ -186,14 +186,41 @@ def resolve(parent, objective):
 
 
 def block(job, stage, deck, stake, n):
-    # Development blocks are disjoint from D, T, R and H and unique within each match.
-    values = [
-        "X" + digest([PROTOCOL, job, stage, deck, stake, i])[:7].upper()
-        for i in range(n)
-    ]
-    if len(set(values)) != n:
-        raise ValueError("Duplicate scenario")
-    return values
+    """Allocate non-overlapping eight-character development seed ranges.
+
+    Permuting the base-36 space avoids adjacent seed strings. Each job has 32
+    stages, each stage has 120 cells and each cell can use up to 128 draws.
+    """
+    stages = (
+        "screen",
+        "comparison",
+        "confirmation",
+        "transfer",
+        "recheck",
+        "canary",
+        "diagnostic",
+        "replication",
+    ) + tuple("without_" + key for key in (*Program.model_fields, "model"))
+    if not 1 <= n <= 128 or not 1 <= stake <= 8 or job < 1 or len(stages) > 32:
+        raise ValueError("Invalid development block")
+    offset = (
+        (((job - 1) * 32 + stages.index(stage)) * len(DECKS) + DECKS.index(deck)) * 8
+        + stake
+        - 1
+    )
+    size = 36**7
+    if offset * 128 + n > size:
+        raise ValueError("Development seed space exhausted")
+
+    def encode(i):
+        x = ((offset * 128 + i) * 2654435761 + 1580030173) % size
+        raw = ""
+        for _ in range(7):
+            x, digit = divmod(x, 36)
+            raw = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[digit] + raw
+        return "X" + raw
+
+    return [encode(i) for i in range(n)]
 
 
 def metrics():
@@ -393,8 +420,9 @@ def register(job, spec, pair):
         fp = digest([pair["id"], spec.deck, spec.stake, spec.objective, PROTOCOL])
         repeats = conn.execute(
             """select count(*) from events e join jobs j on j.id=e.job where
-            kind='gate_plan' and json_extract(payload,'$.fingerprint')=? and j.status='done'""",
-            (fp,),
+            kind='gate_plan' and json_extract(payload,'$.fingerprint')=? and j.status='done'
+            and (?=0 or json_extract(payload,'$.auto')=1)""",
+            (fp, incumbent.policy(conn)),
         ).fetchone()[0]
         plan = {
             "pair": pair["id"],
@@ -479,14 +507,22 @@ def transfer(job, spec, pair, plan):
 
     samples = run("transfer", cells, plan["transfer"])
 
-    def difference(rows):
-        return evaluate.compare(*rows, spec.objective)["delta"]
+    def at_risk(r):
+        return r["delta"] < 0 or (
+            r["worse"] and r["delta_ci95"] and r["delta_ci95"][0] < -plan["margin"]
+        )
 
-    flagged = [k for k, v in samples.items() if difference(v) < 0 or k[1] == 8]
+    flagged = [
+        k
+        for k, v in samples.items()
+        if k[1] == 8 or at_risk(evaluate.compare(*v, spec.objective))
+    ]
     extra = run("recheck", flagged, plan["recheck"])
     deltas = []
     gold = []
     adverse = []
+    unresolved = []
+    gold_by_deck = {}
     within = True
     for key, arms in samples.items():
         if key in extra:
@@ -496,8 +532,15 @@ def transfer(job, spec, pair, plan):
         deltas.append(r["delta"])
         if key[1] == 8:
             gold.append(r["delta"])
+            gold_by_deck[key[0]] = {
+                "delta": r["delta"],
+                "ci95": r["delta_ci95"],
+                "pairs": len(arms[0]),
+            }
         if r["delta"] < -plan["margin"]:
             adverse.append([*key, r["delta"]])
+        elif r["worse"] and r["delta_ci95"] and r["delta_ci95"][0] < -plan["margin"]:
+            unresolved.append([*key, r["delta"]])
         store.record_once(
             job,
             "screen_" + key[0] + "_" + str(key[1]),
@@ -518,12 +561,18 @@ def transfer(job, spec, pair, plan):
         "pairs_per_configuration": plan["transfer"],
         "rechecked": len(flagged),
         "negative_cells": adverse,
+        "unresolved_cells": unresolved,
+        "gold_by_deck": gold_by_deck,
         "mean_delta": statistics.mean(deltas),
         "gold_delta": statistics.mean(gold),
         "pooled_delta": aggregate["delta"],
         "ci95": ci,
         "passed": bool(
-            within and lower > 0 and statistics.mean(gold) >= 0 and not adverse
+            within
+            and lower > 0
+            and statistics.mean(gold) >= 0
+            and not adverse
+            and not unresolved
         ),
     }
 
@@ -690,7 +739,7 @@ def evaluate_frozen_final(job, spec, current):
         "candidate": trial,
         "id": digest([base["id"], trial["id"]]),
     }
-    seeds = evaluate.seeds("heldout", spec.games)
+    seeds = evaluate.qualification_seeds(job, spec, pair["id"])
     store.record_once(
         job,
         "protocol",

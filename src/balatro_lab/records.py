@@ -401,7 +401,8 @@ def completed(c, objective=None, since=None, development_only=False):
         where.append("e.created>=?")
         args.append(since)
     query = """select j.id,j.spec,e.payload,e.created,e.kind,
-           exists(select 1 from events where job=j.id and kind='promotion') promoted,
+            (exists(select 1 from events where job=j.id and kind='promotion')
+            and not exists(select 1 from events where job=j.id and kind='withdrawn')) promoted,
            (select payload from events where job=j.id and kind in ('protocol','study_protocol') order by id desc limit 1) protocol
            from events e join jobs j on j.id=e.job where """
     for row in c.execute(query + " and ".join(where) + " order by e.id desc", args):
@@ -528,13 +529,14 @@ def outcomes(c, *, since=0, limit=100, planned=False):
     """One host interpretation for both kinds of development experiment."""
     conditions = " and d.id is not null" if planned else ""
     rows = c.execute(
-        """select j.id,j.status,j.created,d.payload direction,r.payload result,
+        """select j.id,j.status,j.created,j.spec,d.payload direction,r.payload result,
         v.payload review, a.payload activation,g.payload gate,w.id withdrawn,
         f.payload failure,b.payload confirmation,
         (select count(*) from events u where u.job=j.id and u.kind='source_read') sources,
         (select sum(json_extract(u.payload,'$.seconds')) from events u where u.job=j.id and u.kind='usage') seconds
         from jobs j left join events d on d.job=j.id and d.kind='direction'
-        left join events r on r.job=j.id and r.kind in ('study_result','results')
+        left join events r on r.job=j.id and r.kind=case when json_extract(j.spec,'$.kind')='prototype'
+        then 'study_result' else 'results' end
         left join events v on v.job=j.id and v.kind in ('finding','study_review')
         left join events a on a.job=j.id and a.kind='activation'
         left join events g on g.job=j.id and g.kind='gate_decision'
@@ -599,7 +601,13 @@ def outcomes(c, *, since=0, limit=100, planned=False):
                 measured[side + "_mean_ante"] = arm.get("mean_ante")
                 measured["games"] = arm.get("n")
         search = r.get("search", {})
+        spec = json.loads(row["spec"])
         measured.update(
+            better=r.get("better"),
+            worse=r.get("worse"),
+            ties=measured["games"] - r["better"] - r["worse"]
+            if measured.get("games") and "better" in r and "worse" in r
+            else None,
             algorithm=search.get("algorithm"),
             search_nodes=search.get("nodes"),
             search_nodes_per_decision=search.get("nodes_per_decision"),
@@ -612,6 +620,9 @@ def outcomes(c, *, since=0, limit=100, planned=False):
             measured = {}
         yield {
             "job": row["id"],
+            "objective": spec["objective"],
+            "deck": spec["deck"],
+            "stake": spec["stake"],
             "status": state,
             "process": status,
             "effect": effect,
@@ -653,7 +664,13 @@ def recap(c, since):
         "measured": len(measured),
         "failed": sum(r["status"] == "failed" for r in items),
         "runtime": sum(r["effect"] == "runtime" for r in items),
-        "promotions": sum(r["lifecycle"] == "promoted" for r in items),
+        "promotions": c.execute(
+            "select count(*) from events where kind='promotion' and created>=?",
+            (since,),
+        ).fetchone()[0],
+        "rollbacks": c.execute(
+            "select count(*) from events where kind='rollback' and created>=?", (since,)
+        ).fetchone()[0],
         "hours": round(sum(r["seconds"] or 0 for r in items) / 3600, 2),
         "latest": next((r for r in items if r["status"] in ("done", "failed")), None),
         "last_change": next(

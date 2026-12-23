@@ -35,6 +35,7 @@ def snapshot(limit=80):
     counts = {
         family: {
             "planned": 0,
+            "seconds": 0,
             "completed": 0,
             "failed": 0,
             "measured_positive": 0,
@@ -51,6 +52,7 @@ def snapshot(limit=80):
         family = row["family"] if row["family"] in counts else "novel"
         item = counts[family]
         item["planned"] += 1
+        item["seconds"] += round(row.get("seconds") or 0)
         if row["status"] == "failed":
             item["failed"] += 1
         elif row["status"] == "done":
@@ -75,7 +77,8 @@ def snapshot(limit=80):
         mean = (item["measured_positive"] + 0.5) / (measured + 1)
         exploration = math.sqrt(log_total / (measured + 1))
         failure_cost = 0.2 * item["failed"] / max(1, item["planned"])
-        item["score"] = round(mean + exploration - failure_cost, 4)
+        cost = min(0.25, item["seconds"] / max(1, item["planned"]) / 7200 * 0.25)
+        item["score"] = round(mean + exploration - failure_cost - cost, 4)
     # A soft allocation leaves all families available while favoring high-value,
     # uncertain work and preserving exploration after failed directions.
     peak = max(row["score"] for row in counts.values())

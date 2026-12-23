@@ -52,6 +52,56 @@ def latest(conn, job, kind):
     return json.loads(row[0]) if row else {}
 
 
+def verified(conn, job, spec, plan, pair, parent):
+    """Reconcile evidence counts and frozen artifacts inside the activation transaction."""
+    from . import competition as lab
+
+    try:
+        if plan["protocol"] != lab.PROTOCOL or plan["budget"] != lab.BUDGET:
+            return False
+        if pair["baseline"] != lab.resolve(parent, spec.objective):
+            return False
+        lab.validate(pair["candidate"], spec.objective)
+        if pair["id"] != lab.digest([pair[k]["id"] for k in ("baseline", "candidate")]):
+            return False
+        tr = latest(conn, job, "gate_transfer")
+        n = len(lab.DECKS) * 8
+        if tr["configurations"] != n or len(tr["gold_by_deck"]) != len(lab.DECKS):
+            return False
+        expected = {
+            "screen": spec.games,
+            "comparison": plan["comparison"],
+            "confirmation": plan["confirmation"],
+            "transfer": n * plan["transfer"],
+            "recheck": tr["rechecked"] * plan["recheck"],
+        }
+        summary = latest(
+            conn, job, "study_result" if spec.kind == "prototype" else "results"
+        )
+        counts = {}
+        for stage, side, player, count, unique in conn.execute(
+            """
+            select json_extract(payload,'$.stage'),json_extract(payload,'$.side'),
+            json_extract(payload,'$.player'),count(*),count(distinct json_extract(payload,'$.seed'))
+            from events where job=? and kind in ('study_game','game','validation_game')
+            and json_extract(payload,'$.pair')=?
+            and (kind='validation_game' or json_extract(payload,'$.match')=?)
+            group by 1,2,3""",
+            (job, pair["id"], summary["match"]),
+        ):
+            if stage in expected:
+                if player != pair[side]["id"] or count != unique:
+                    return False
+                counts[stage, side] = count
+        return all(
+            counts.get((stage, side)) == amount
+            for stage, amount in expected.items()
+            for side in ("baseline", "candidate")
+        )
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
+
+
 def finish(conn, job, spec):
     """Runs in the worker transaction that marks a job done. No model authority."""
     watch = latest(conn, job, "watch")
@@ -75,12 +125,25 @@ def finish(conn, job, spec):
     ).fetchone()
     pair = latest(conn, job, "pair_manifest")
     plan = latest(conn, job, "gate_plan")
+    result = latest(
+        conn, job, "study_result" if spec.kind == "prototype" else "results"
+    )
+    regression = latest(conn, job, "regression")
     eligible = (
         state
         and state["status"] == "done"
         and store.Spec.model_validate_json(state["spec"]) == spec
         and pair
         and pair["id"] == plan.get("pair") == decision.get("pair")
+        and regression.get("passed") is True
+        and result.get("pair") == pair["id"]
+        and not (result.get("failed") or result.get("replication"))
+        and result.get("match")
+        and result["match"] == latest(conn, job, "gate_feasibility").get("match")
+        and not conn.execute(
+            "select 1 from events where kind='withdrawn' and json_extract(payload,'$.id')=?",
+            (pair["candidate"]["id"],),
+        ).fetchone()
         and pair["candidate"]["kind"] in ("program", "agent", "planning")
         and pair["candidate"]["objective"] == spec.objective
         and all(
@@ -94,6 +157,8 @@ def finish(conn, job, spec):
         reason = "unverified"
     elif current != parent:
         reason = "stale parent"
+    elif not verified(conn, job, spec, plan, pair, parent):
+        reason = "unverified"
     elif session["job"] != job or session["mode"] == "stopped":
         reason = "outside active session"
     elif not policy(conn) or not plan["auto"]:
@@ -130,7 +195,7 @@ def rollback(conn, watch, reason):
             conn,
             active["job"],
             "withdrawn",
-            {"reason": reason, "automatic": True, "id": active["id"]},
+            {"reason": reason, "automatic": True, "id": active.get("id")},
         )
         store.record(
             conn,
@@ -143,7 +208,26 @@ def rollback(conn, watch, reason):
 def pending_watch(conn):
     """A restart between activation and the canary cannot lose the obligation."""
     for objective in ("gold", "endless"):
+        from .competition import resolve
+
         active = selected(objective, conn)
+        while active:
+            try:
+                resolve(active, objective)
+                break
+            except (
+                ValueError,
+                KeyError,
+                IndexError,
+                FileNotFoundError,
+                TypeError,
+            ) as exc:
+                rollback(
+                    conn,
+                    {"objective": objective, "active": active},
+                    "Invalid player or runtime change. " + type(exc).__name__,
+                )
+                active = selected(objective, conn)
         if (
             active.get("id")
             and not conn.execute(

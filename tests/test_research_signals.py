@@ -139,3 +139,15 @@ def test_continuation_training_and_fit():
     assert all(len(xs) == len(v) and v[i] == max(v) for xs, i, v in rows)
     epoch = next(train.fit(sp, rows, 0, None))
     assert epoch["epoch"] == 1 and epoch["device"] == "cpu"
+
+
+def test_whole_games_are_reserved_for_validation():
+    sp = store.Spec(kind="train", device="cpu", games=2, epochs=1)
+    one = [[[0.0] * 10, [0.1] * 10], 1, [0.0, 1.0]]
+    other = [[[0.8] * 10, [0.1] * 10], 0, [1.0, 0.0]]
+    training, validation = train.grouped_split([one, one, other, other], [[2, 2]])
+    assert training == [one, one] and validation == [other, other]
+    epoch = next(train.fit(sp, training, 0, None, validation))
+    assert 0 <= epoch["validation_accuracy"] <= 1
+    with pytest.raises(ValueError):
+        train.grouped_split(training, [[0, 3]])

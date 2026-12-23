@@ -67,11 +67,31 @@ def reap_sandboxes():
             return
 
 
+def continue_stage(c, job):
+    """A long validated run may span at most six worker slices."""
+    count = c.execute(
+        "select count(*) from events where job=? and kind='continuation'", (job,)
+    ).fetchone()[0]
+    new = c.execute(
+        """select count(*) from events where job=? and kind in
+        ('validation_game','selfplay','study_game','game','checkpoint')
+        and id>(select coalesce(max(id),0) from events where job=? and kind='running')""",
+        (job, job),
+    ).fetchone()[0]
+    if count >= 5 or not new:
+        return False
+    record(c, job, "continuation", {"slice": count + 1, "verified_records": new})
+    c.execute("update jobs set status='queued',due=? where id=?", (time.time(), job))
+    return True
+
+
 def run_one(job, spec, monitor=None):
     path = HOME / f"worker-{job}.log"
     started = time.monotonic()
     error = None
     peak = 0
+    gpu_peak = 0
+    gpu_use = []
     last_progress = started
     last_event = 0
     cancelled = False
@@ -131,6 +151,10 @@ def run_one(job, spec, monitor=None):
                                 pass
                 if monitor:
                     monitor.update()
+                    sample = getattr(monitor, "info", {})
+                    gpu_peak = max(gpu_peak, sample.get("used") or 0)
+                    if sample.get("gpu") is not None:
+                        gpu_use.append(sample["gpu"])
                 with db() as c:
                     c.execute("update control set heartbeat=?", (time.time(),))
                     if (
@@ -151,7 +175,7 @@ def run_one(job, spec, monitor=None):
                     error = "No verified stage progress in 15 minutes"
                 if psutil.disk_usage(HOME).free < 1024**3:
                     error = "Less than 1 GiB free disk"
-                if time.monotonic() - started > spec.timeout:
+                if not error and time.monotonic() - started > spec.timeout:
                     error = "Exceeded wall time"
                 try:
                     p = psutil.Process(child.pid)
@@ -191,6 +215,10 @@ def run_one(job, spec, monitor=None):
             {
                 "seconds": time.monotonic() - started,
                 "peak_sampled_rss": peak or None,
+                "peak_device_mib": gpu_peak or None,
+                "device_utilization_pct": sum(gpu_use) / len(gpu_use)
+                if gpu_use
+                else None,
                 "cpu_seconds": usage.ru_utime
                 + usage.ru_stime
                 - consumed.ru_utime
@@ -208,14 +236,14 @@ def run_one(job, spec, monitor=None):
             with path.open("rb") as source:
                 source.seek(max(0, path.stat().st_size - 3000))
                 tail = source.read(3000).decode(errors="replace")
+            if (
+                error == "Exceeded wall time"
+                and active
+                and spec.universal
+                and continue_stage(c, job)
+            ):
+                return
             fail(c, row, error or tail or f"Exit {child.returncode}")
-            if row["attempt"] > spec.retries:
-                if active:
-                    autonomy.failure(c, error or tail or "Experiment failed")
-                watch = incumbent.latest(c, job, "watch")
-                if watch:
-                    incumbent.rollback(c, watch, "Monitoring failed after retries")
-                c.execute("update control set schedule=null")
         else:
             c.execute("update jobs set status='done' where id=?", (job,))
             incumbent.finish(c, job, spec)
@@ -235,7 +263,7 @@ def run_one(job, spec, monitor=None):
             )
 
 
-def main(once=False):
+def main(once=False, *, boundary=None):
     if not once:
         # PID 1 in a private PID namespace must explicitly handle termination.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -265,6 +293,8 @@ def main(once=False):
             notebook.initialize()
         monitor = None if once else Monitor()
         while True:
+            if boundary and boundary():
+                return
             reap_sandboxes()
             if monitor:
                 monitor.update()

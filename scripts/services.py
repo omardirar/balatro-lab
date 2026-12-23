@@ -160,7 +160,7 @@ def _install(components):
         systemctl("is-active", target)
 
 
-def probe(cycle, study=False):
+def probe(cycle, study=False, *, soak_hours=0, profile=False):
     from balatro_lab.evaluate import qualification
 
     for name in (
@@ -175,20 +175,28 @@ def probe(cycle, study=False):
     # Namespace, mounts and cgroup settings match the worker, but use a separate ledger.
     work = ROOT / "data" / f"probe-{time.time_ns()}"
     work.mkdir(mode=0o700)
+    if (DATA / "models.json").is_file():
+        shutil.copyfile(DATA / "models.json", work / "models.json")
     report = qualification()
     shutil.copyfile(ROOT / "data" / report, work / report)
     name = filename("probe.service")
     template = render("worker.service").split("[Install]")[0]
+    if soak_hours or profile:
+        command = "balatro_lab.acceptance " + (
+            "--profile" if profile else f"--soak-hours {soak_hours}"
+        )
+    else:
+        command = "balatro_lab.diagnostics" + (
+            " --study" if study else " --cycle" if cycle else ""
+        )
     text = (
         template.replace("Restart=on-failure", "Restart=no")
         .replace("Type=exec", "Type=oneshot")
-        .replace(
-            "balatro_lab.worker",
-            "balatro_lab.diagnostics"
-            + (" --study" if study else " --cycle" if cycle else ""),
-        )
-        .replace(f"LAB_HOME={ROOT}/data ", f"LAB_HOME={work} ")
-        + "\nTimeoutStartSec=600\n"
+        .replace("balatro_lab.worker", command)
+        .replace(f"LAB_HOME={DATA} ", f"LAB_HOME={work} ")
+        .replace(f"BindPaths={DATA} ", f"BindPaths={work} ")
+        .replace(f"ReadWritePaths={DATA}\n", f"ReadWritePaths={work}\n")
+        + f"\nTimeoutStartSec={max(1800, (soak_hours + 18) * 3600 if soak_hours else 0)}\n"
     )
     write(RUNTIME / name, text)
     systemctl("daemon-reload")
@@ -208,12 +216,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["verify", "install", "probe"])
     parser.add_argument("--component", choices=list(NAMES), action="append")
-    parser.add_argument(
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument(
+        "--soak-hours", type=int, choices=range(1, 169), metavar="HOURS"
+    )
+    options.add_argument("--profile", action="store_true")
+    options.add_argument(
         "--cycle",
         action="store_true",
         help="Include a real local Qwen cycle in the separate probe ledger",
     )
-    parser.add_argument(
+    options.add_argument(
         "--study",
         action="store_true",
         help="Run a live technical prototype and recall probe",
@@ -223,4 +236,9 @@ if __name__ == "__main__":
     if args.action == "install":
         install(args.component or ["worker", "local"])
     if args.action == "probe":
-        probe(args.cycle, args.study)
+        probe(
+            args.cycle,
+            args.study,
+            soak_hours=args.soak_hours or 0,
+            profile=args.profile,
+        )

@@ -183,6 +183,7 @@ def dataset(job, spec, teacher):
         sp, seed = item[:2]
         return recorded.get((sp.deck, sp.stake, seed), {})
 
+    validation = []
     missing = [item for item in items if "choices" not in lookup(item)]
     fresh = iter(batch(spec, missing))
     for i, item in enumerate(items):
@@ -205,6 +206,10 @@ def dataset(job, spec, teacher):
             target = 0.75 * target + 0.25 * auxiliary
         if spec.universal and len(choices) > 12:
             choices = [choices[j * (len(choices) - 1) // 11] for j in range(12)]
+        # The entire game is either training or validation. The first pass
+        # through every configuration always remains in training.
+        if spec.universal and i >= len(DECKS) * 8 and (i + job) % 5 == 0:
+            validation.append([len(rows), len(choices)])
         for choice in choices:
             xs, label = choice[:2]
             # Counterfactual targets describe the chosen continuation, never
@@ -238,6 +243,7 @@ def dataset(job, spec, teacher):
         "dataset",
         name=path.name,
         sha256=sha(content),
+        validation=validation,
         decisions=len(rows),
         games=len(items),
         configurations=len({(sp.deck, sp.stake) for sp, *_ in items}),
@@ -250,8 +256,22 @@ def model_input(job):
     return base64.b64encode(read_verified(HOME, job, record)).decode()
 
 
+def grouped_split(rows, groups):
+    indices = {i for start, n in groups for i in range(start, start + n)}
+    if not indices:
+        return rows, []
+    if min(indices) < 0 or max(indices) >= len(rows) or len(indices) == len(rows):
+        raise ValueError("Invalid game-level validation split")
+    return (
+        [row for i, row in enumerate(rows) if i not in indices],
+        [row for i, row in enumerate(rows) if i in indices],
+    )
+
+
 def train(job, spec, teacher):
     rows = dataset(job, spec, teacher)
+    meta = events(job, "dataset", 1)[0]["payload"]
+    rows, validation = grouped_split(rows, meta.get("validation", []))
     checkpoints = events(job, "checkpoint", 1)
     start = 0
     saved = None
@@ -261,7 +281,13 @@ def train(job, spec, teacher):
         start = row["epoch"]
         if start < spec.epochs:
             log(job, "resumed", epoch=start)
-    request = {"rows": rows, "spec": spec.model_dump(), "saved": saved, "start": start}
+    request = {
+        "rows": rows,
+        "validation": validation,
+        "spec": spec.model_dump(),
+        "saved": saved,
+        "start": start,
+    }
     if start < spec.epochs:
         gpu = spec.device == "cuda" or (
             spec.device == "auto"
@@ -279,6 +305,11 @@ def train(job, spec, teacher):
                 type(x) is float and math.isfinite(x) and x >= 0 for x in losses
             ):
                 raise ValueError("Invalid losses")
+            accuracy = entry.get("validation_accuracy")
+            if validation and (
+                type(accuracy) not in (int, float) or not 0 <= accuracy <= 1
+            ):
+                raise ValueError("Invalid grouped validation result")
             raw = base64.b64decode(entry["weights"], validate=True)
             if not 0 < len(raw) <= MAX_MODEL:
                 raise ValueError("Invalid checkpoint size")
@@ -291,6 +322,9 @@ def train(job, spec, teacher):
                 sha256=sha(raw),
                 device=device,
                 epoch=epoch,
+                validation_accuracy=accuracy,
+                validation_rows=len(validation),
+                training_rows=len(rows),
                 policy=losses[0],
                 value=losses[1],
                 progress=epoch / spec.epochs,
@@ -321,7 +355,7 @@ def load_checkpoint(raw, device):
     )
 
 
-def fit(spec, rows, start, saved):
+def fit(spec, rows, start, saved, validation=None):
     """Executed by compute.py only. The host does not load a candidate checkpoint."""
     import torch
     from torch.nn import functional as F
@@ -366,6 +400,22 @@ def fit(spec, rows, start, saved):
             [target for _, _, target in rows], dtype=torch.float32, device=device
         )
     valid = torch.arange(width, device=device)[None, :] < lengths[:, None]
+    if validation:
+        validate_rows(validation)
+        val_width = max(len(xs) for xs, _, _ in validation)
+        val_x = torch.tensor(
+            [
+                xs + [[0.0] * features] * (val_width - len(xs))
+                for xs, _, _ in validation
+            ],
+            dtype=torch.float32,
+            device=device,
+        )
+        val_y = torch.tensor([choice for _, choice, _ in validation], device=device)
+        val_mask = (
+            torch.arange(val_width, device=device)[None, :]
+            < torch.tensor([len(xs) for xs, _, _ in validation], device=device)[:, None]
+        )
     for epoch in range(start + 1, spec.epochs + 1):
         output = net(x)
         logits = output[:, :, 0].masked_fill(~valid, -1e9)
@@ -387,6 +437,20 @@ def fit(spec, rows, start, saved):
         opt.zero_grad()
         (policy + value).backward()
         opt.step()
+        accuracy = None
+        if validation:
+            with torch.inference_mode():
+                out = net(val_x)
+                pi = out[:, :, 0].masked_fill(~val_mask, -1e9).softmax(1)
+                v = out[:, :, 1].sigmoid()
+                mode = spec.training.inference
+                scores = pi if mode == "policy" else v if mode == "value" else pi + v
+                accuracy = (
+                    (scores.masked_fill(~val_mask, -1e9).argmax(1) == val_y)
+                    .float()
+                    .mean()
+                    .item()
+                )
         tmp = io.BytesIO()
         torch.save(
             {
@@ -403,6 +467,7 @@ def fit(spec, rows, start, saved):
             "weights": base64.b64encode(tmp.getvalue()).decode(),
             "device": device,
             "epoch": epoch,
+            "validation_accuracy": accuracy,
             "policy": policy.item(),
             "value": value.item(),
         }

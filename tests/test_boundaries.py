@@ -22,6 +22,7 @@ def ledger(monkeypatch, tmp_path):
     return tmp_path
 
 
+@pytest.mark.native
 def test_compute_boundary(monkeypatch):
     monkeypatch.setenv("SSH_AUTH_SOCK", "must never propagate")
     info = single("probe", {})
@@ -146,6 +147,7 @@ def test_disallow_forged_memory(ledger):
         c.execute("update events set payload='{}'")
 
 
+@pytest.mark.native
 def test_replay_and_recovery(ledger):
     spec = store.Spec(games=2, workers=2)
     job = store.submit(spec)

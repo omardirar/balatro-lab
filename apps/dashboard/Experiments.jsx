@@ -182,7 +182,11 @@ function Detail({ job, live }) {
           {["baseline", "candidate"].map((k) => (
             <div key={k}>
               <strong>{title(k)}</strong>
-              <pre>{JSON.stringify(d.protocol[k], null, 2)}</pre>
+              {k === "baseline" && ["agent", "planning"].includes(d.protocol.baseline_kind) ? (
+                <p>Sandboxed {d.protocol.baseline_kind} · {d.protocol.parent_id?.slice(0, 12)}</p>
+              ) : (
+                <pre>{JSON.stringify(d.protocol[k], null, 2)}</pre>
+              )}
             </div>
           ))}
         </details>

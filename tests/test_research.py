@@ -1,3 +1,5 @@
+import pytest
+
 from balatro_lab import store as s
 from balatro_lab.evaluate import compare, play, seeds, wilson
 from balatro_lab.search import Program
@@ -48,6 +50,7 @@ def test_repeatable():
     assert play(args) == play(args)
 
 
+@pytest.mark.native
 def test_resume_training(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "HOME", tmp_path)
     monkeypatch.setattr("balatro_lab.train.HOME", tmp_path)

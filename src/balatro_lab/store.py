@@ -217,7 +217,10 @@ def cancel(job):
 
 
 def fail(c, row, error):
-    retry = row["attempt"] <= Spec.model_validate_json(row["spec"]).retries
+    failures = c.execute(
+        "select count(*) from events where job=? and kind='retry'", (row["id"],)
+    ).fetchone()[0]
+    retry = failures < Spec.model_validate_json(row["spec"]).retries
     state = "queued" if retry else "failed"
     record(
         c,
@@ -227,8 +230,18 @@ def fail(c, row, error):
     )
     c.execute(
         "update jobs set status=?,due=? where id=?",
-        (state, time.time() + 2 ** row["attempt"], row["id"]),
+        (state, time.time() + 2 ** (failures + 1), row["id"]),
     )
+    if not retry:
+        from . import autonomy, incumbent
+
+        current = c.execute("select job,mode from research_session").fetchone()
+        if current["job"] == row["id"] and current["mode"] == "running":
+            autonomy.failure(c, error)
+        watch = incumbent.latest(c, row["id"], "watch")
+        if watch:
+            incumbent.rollback(c, watch, "Monitoring failed after retries")
+        c.execute("update control set schedule=null")
 
 
 def recover():
@@ -255,6 +268,13 @@ def claim():
         ).fetchone()
         if not row:
             return
+        if c.execute(
+            "select 1 from research_session where job=?", (row["id"],)
+        ).fetchone():
+            from .autonomy import admission
+
+            if not admission(c):
+                return
         c.execute(
             "update jobs set status='running',attempt=attempt+1 where id=?",
             (row["id"],),

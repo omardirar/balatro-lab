@@ -31,6 +31,7 @@ def begin(kind):
     with store.db() as db:
         db.execute("update research_session set job=?", (job,))
     assert store.claim()[0] == job
+    store.log(job, "regression", passed=True)
     return job, spec
 
 
@@ -238,3 +239,63 @@ def test_fresh_arena_common_scenarios(algorithm):
         return (planning.PlanningState.from_observation(v).state_hash(), r.action)
 
     assert run() == run()
+
+
+def test_final_draw_is_private_frozen_and_non_repeating(ledger):
+    from balatro_lab import evaluate, records
+
+    spec = store.Spec(kind="final", stake=8, games=128)
+    a, b = store.submit(spec), store.submit(spec)
+    first = evaluate.qualification_seeds(a, spec, "first")
+    assert first == evaluate.qualification_seeds(a, spec, "first")
+    with pytest.raises(ValueError, match="identity"):
+        evaluate.qualification_seeds(a, spec, "changed")
+    second = evaluate.qualification_seeds(b, spec, "first")
+    assert len(set(first + second + evaluate.seeds("heldout", 128))) == 384
+    assert not any(
+        row["kind"] == "sealed_block" for row in records.event_page()["items"]
+    )
+    with store.read() as c:
+        assert not list(records.outcomes(c))
+    with pytest.raises(ValueError):
+        evaluate.qualification_seeds(b, store.Spec(), "first")
+
+
+def test_incompatible_incumbent_rolls_back_before_planning(ledger, monkeypatch):
+    job, spec, _, _ = stage(monkeypatch, "prototype")
+    done(job, spec)
+    monkeypatch.setattr(lab, "runtime", lambda: "other")
+    with store.db() as c:
+        assert not incumbent.pending_watch(c)
+    assert not incumbent.selected("gold")
+    assert store.events(job, "rollback")
+
+
+def test_activation_requires_regression_proof(ledger, monkeypatch):
+    job, spec, _, _ = stage(monkeypatch, "prototype")
+    store.log(job, "regression", passed=False)
+    done(job, spec)
+    assert not incumbent.selected("gold")
+    assert store.events(job, "activation")[0]["payload"]["status"] == "unverified"
+
+
+def test_unique_stage_and_cell_blocks():
+    from balatro_lab.context import DECKS
+
+    seen = set()
+    for job in (1, 2, 99):
+        for stage in (
+            "screen",
+            "transfer",
+            "comparison",
+            "confirmation",
+            "recheck",
+            "canary",
+        ):
+            for deck in DECKS:
+                for stake in range(1, 9):
+                    values = lab.block(job, stage, deck, stake, 16)
+                    assert len(set(values)) == 16
+                    assert not seen.intersection(values)
+                    assert all(len(v) == 8 and v.startswith("X") for v in values)
+                    seen.update(values)
