@@ -425,3 +425,35 @@ def test_trial_audit_rejects_wrong_ledger_and_final_records(ledger):
     store.submit(store.Spec(kind="final", games=128))
     with store.read() as c, pytest.raises(RuntimeError, match="qualification"):
         acceptance.audit(c)
+
+
+def test_monitoring_fixed_reference_is_nonadaptive(ledger, monkeypatch):
+    from balatro_lab import acceptance, records
+
+    job, sp, trial, _ = stage(monkeypatch, "prototype")
+    done(job, sp)
+    autonomy.refill()
+    check, cfg = store.claim()
+    watch = store.events(check, "watch")[0]["payload"]
+    lab.monitor(check, cfg, watch)
+    done(check, cfg)
+    assert incumbent.selected("gold")["id"] == trial["id"]
+    assert len(store.events(check, "reference_game")) == 30
+    with store.read() as c:
+        assert acceptance.audit(c) == 1
+        assert [r["job"] for r in records.outcomes(c)] == [job]
+        series = records.reference_history(c)
+    assert series["gold"][0]["n"] == 15 and not series["endless"]
+    assert series["gold"][0]["job"] == job
+    with pytest.raises(ValueError):
+        autonomy.evidence(check)
+
+
+def test_discretionary_mix_cannot_consume_sealed_results(ledger):
+    from balatro_lab import portfolio
+
+    job = store.submit(store.Spec())
+    store.log(job, "usage", allocation={"discovery": 3600})
+    final = store.submit(store.Spec(kind="final", games=128))
+    store.log(final, "usage", allocation={"diagnostics": 9000})
+    assert portfolio.snapshot()["wall_time"]["next_discretionary"] == "diagnostics"

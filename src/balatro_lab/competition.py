@@ -302,7 +302,16 @@ def games(job, spec, pair, stage, cells, attempt, kind):
         for seed in seeds
     ]
     scenarios = {
-        seed: digest([PROTOCOL, job, stage, sp.deck, sp.stake, i])[:16]
+        seed: digest(
+            [
+                PROTOCOL,
+                0 if stage == "fixed_reference" else job,
+                stage,
+                sp.deck,
+                sp.stake,
+                i,
+            ]
+        )[:16]
         for i, (sp, seed) in enumerate(expected)
     }
     if len(scenarios) != len(expected):
@@ -329,6 +338,7 @@ def games(job, spec, pair, stage, cells, attempt, kind):
     for side in ("baseline", "candidate"):
         player = pair[side]
         todo = [(sp, s) for sp, s in expected if (side, s) not in cache]
+        complete = sum(1 for side_key, _ in cache if side_key == "candidate")
         for (sp, seed), (row, elapsed, search) in zip(
             todo, play_side(spec, player, todo, scenarios), strict=True
         ):
@@ -347,10 +357,13 @@ def games(job, spec, pair, stage, cells, attempt, kind):
                 "side": side,
                 "scenario": scenarios[seed],
             }
+            complete += int(side == "candidate")
             entry = (
                 row
                 | meta
                 | {
+                    "pairs_completed": complete,
+                    "pairs_planned": len(expected),
                     "elapsed": elapsed,
                     "search": search,
                     "progress": (len(cache) + 1) / (2 * len(expected)),
@@ -800,6 +813,28 @@ def ablate(job, spec, pair):
     )
 
 
+def fixed_reference(job, spec, player, version):
+    """Operator trend series only. Never used to select or train a candidate."""
+    base = builtin(spec.objective)
+    pair = {
+        "id": digest([base["id"], player["id"]]),
+        "baseline": base,
+        "candidate": player,
+    }
+    cells = [(d, 8, [f"F{index:07d}"]) for index, d in enumerate(DECKS)]
+    rows = games(job, spec, pair, "fixed_reference", cells, 0, "reference_game")
+    result = measure(rows, spec.objective, pair)
+    store.record_once(
+        job,
+        "reference_result",
+        player_job=version,
+        objective=spec.objective,
+        reference=base["id"],
+        player=player["id"],
+        results=result,
+    )
+
+
 def monitor(job, spec, watch):
     if incumbent.selected(spec.objective) != watch["active"]:
         store.record_once(job, "canary", rollback=False, reason="Superseded")
@@ -808,6 +843,8 @@ def monitor(job, spec, watch):
         pair = prior(watch["active"]["job"], spec.objective)
         result = paired(job, spec, pair, "canary", spec.games)
         revert = result["regression"] or not result["within_budget"]
+        if not revert:
+            fixed_reference(job, spec, pair["candidate"], watch["active"]["job"])
         store.record_once(
             job,
             "canary",

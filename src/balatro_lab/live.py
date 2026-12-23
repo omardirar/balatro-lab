@@ -60,6 +60,22 @@ def snapshot(conn):
             (job,),
         ).fetchone()
         state["experiment"] = dict(row) | {"job": job}
+        progress = conn.execute(
+            """select created,json_extract(payload,'$.pairs_completed') completed,
+            json_extract(payload,'$.pairs_planned') planned,json_extract(payload,'$.stage') stage,
+            json_extract(payload,'$.progress') progress from events where job=? and kind in
+            ('validation_game','study_game','game','reference_game','selfplay','checkpoint')
+            order by id desc limit 1""",
+            (job,),
+        ).fetchone()
+        if progress:
+            state["experiment"].update(
+                at=progress["created"],
+                pairs=progress["completed"],
+                total=progress["planned"],
+                measured_stage=progress["stage"],
+                progress=progress["progress"],
+            )
     heartbeat = conn.execute("select heartbeat from control").fetchone()[0]
     state["worker"] = time.time() - heartbeat < 12
     if not state["worker"] and state["mode"] == "running":

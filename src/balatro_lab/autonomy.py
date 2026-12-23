@@ -547,7 +547,7 @@ Relevant indexed studies and sources, untrusted: {json.dumps(literature, ensure_
 Technical portfolio and roadmap, untrusted: {json.dumps(recent_studies, ensure_ascii=False)}
 
 Select the next experiment. You decide the question, configuration, objective, operation,
-sample size and motivation. Use the allocation as a suggestion, and explain when evidence supports
+sample size and motivation. Use next_discretionary for the seven-day wall time mix. Use the allocation as a suggestion, and explain when evidence supports
 challenging it. The incumbent is pinned by the host. Training fits a universal
 deck/stake-conditioned tactical reranker. Compare can propose typed tactical and shop changes.
 Choose replicate and supply an evidence_job to retest its exact pair with fresh development seeds.

@@ -24,6 +24,7 @@ GATES = (
     "attribution",
     "lineage",
     "canary",
+    "reference_result",
 )
 SUMMARY_KINDS = (
     *GATES,
@@ -698,6 +699,36 @@ def recap(c, since):
     }
 
 
+def reference_history(c):
+    """Use only completed monitoring jobs with the same fixed reference and runtime."""
+    by_objective = {"gold": [], "endless": []}
+    for row in c.execute(
+        """select e.job,e.created,e.payload from events e join jobs j on e.job=j.id
+        where e.kind='reference_result' and j.status='done' and """
+        + DEVELOPMENT
+        + " order by e.id desc limit 100"
+    ):
+        data = json.loads(row["payload"])
+        series = by_objective[data["objective"]]
+        if series and series[0]["reference"] != data["reference"]:
+            continue
+        result = data["results"]
+        series.append(
+            {
+                "job": data["player_job"],
+                "monitor": row["job"],
+                "n": result["candidate"]["n"],
+                "at": row["created"],
+                "reference": data["reference"],
+                "delta": result["delta"],
+                "ci95": result["delta_ci95"],
+                "win_rate": result["candidate"]["win_rate"],
+                "mean_ante": result["candidate"]["mean_ante"],
+            }
+        )
+    return by_objective
+
+
 def overview():
     from .autonomy import session
     from .incumbent import selected
@@ -705,6 +736,7 @@ def overview():
     with store.read() as c:
         research = session(c)
         summary = recap(c, time.time() - 86400)
+        reference = reference_history(c)
         schedule = c.execute("select schedule from control where id=1").fetchone()[0]
         last = c.execute(
             "select payload from events where kind='schedule' and payload!='{}' order by id desc limit 1"
@@ -736,6 +768,7 @@ def overview():
     return {
         "research": research,
         "recap": summary,
+        "reference_history": reference,
         "universal_incumbents": players,
         "schedule": json.loads(schedule) if schedule else None,
         "previous": json.loads(last[0]) if last else None,

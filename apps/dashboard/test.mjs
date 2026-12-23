@@ -27,6 +27,13 @@ for kind in ("ranking","agent","planning","failed","replication"):
     else:
         result=store.events(job,"results",1)[0]["payload"]
         store.log(j,"study_result",**result)
+        if kind in ("agent","planning"):
+            store.log(j,"reference_result",objective="gold",reference="stable",player_job=j,results=result)
+        if kind=="planning":
+            store.log(j,"gate_plan",pair="12345678abcdef")
+            store.log(j,"gate_transfer",configurations=120,passed=False,pooled_delta=0,gold_delta=0,
+                      rechecked=15,negative_cells=[],unresolved_cells=[],gold_by_deck={"red":{"pairs":20,"delta":0,"ci95":None}})
+            store.log(j,"gate_decision",eligible=False,reason="Transfer gain unconfirmed")
     with store.db() as c:
         c.execute("update jobs set status='done' where id=?",(j,))
 store.log(job,"game",side="candidate",seed="D1",actions=[["SelectBlind"]],build=["j_joker"],ante=1,won=False,cash=[])
@@ -101,6 +108,9 @@ try {
     ]) {
       await page.getByRole("link", { name: tab, exact: true }).click();
       await page.getByRole("heading", { name: tab, exact: true }).waitFor();
+      if (tab === "Overview") {
+        await page.getByText(/Fixed reference · Gold Stake/).waitFor();
+      }
       if (tab === "Scientist") {
         await page.getByText(/Adaptive allocation/).click();
         await page.getByText(/shares are exploration priorities/).waitFor();
@@ -140,6 +150,11 @@ try {
     await page.getByText("Pre-registered research proposal").waitFor();
     const body=await page.locator("main").innerText();
     assert(!body.includes("undefined"), label);
+    if (label==="planning") {
+      await page.getByText("Transfer evidence").click();
+      await page.getByText("Red · 20 pairs").waitFor();
+      assert(body.includes("Transfer gain unconfirmed"));
+    }
     if (label==="ranking") assert(!body.includes("Baseline wins"));
     if (label==="failed") assert(body.includes("No valid benchmark"));
   }

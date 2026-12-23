@@ -53,6 +53,16 @@ export default function Overview({ live, health }) {
             Each point is one experiment. Decks, stakes and policies can vary.
           </small>
         </Panel>
+        {Object.entries(o?.reference_history || {}).map(([objective, rows]) => rows.length > 0 && (
+          <Panel key={objective} title={objective === "gold" ? "Fixed reference · Gold Stake" : "Fixed reference · Endless"} icon={ChartNoAxesCombined}>
+            <div className="row">
+              <Link job={rows[0].job}>Latest tested version</Link>
+              <strong>{objective === "gold" ? pct(rows[0].win_rate) + " wins" : rows[0].mean_ante.toFixed(2) + " mean ante"}</strong>
+            </div>
+            <Trend rows={rows} field={objective === "gold" ? "win_rate" : "mean_ante"} />
+            <small>One fixed game per deck at stake 8. Repeated seeds are for tracking only.</small>
+          </Panel>
+        ))}
         <Finding finding={s?.latest_finding} />
         <Digests />
       </div>

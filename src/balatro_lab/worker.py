@@ -85,6 +85,34 @@ def continue_stage(c, job):
     return True
 
 
+def allocation(c, job, seconds):
+    """Assign elapsed time once, splitting mandatory validation from discovery."""
+    direction = incumbent.latest(c, job, "direction")
+    if incumbent.latest(c, job, "watch") or direction.get("operation") == "replicate":
+        return {"validation": seconds}
+    if not direction:
+        return {}
+    start = time.time() - seconds
+    first = c.execute(
+        "select min(created) from events where job=? and kind='gate_progress'", (job,)
+    ).fetchone()[0]
+    end = c.execute(
+        "select max(created) from events where job=? and kind='gate_decision'", (job,)
+    ).fetchone()[0]
+    validation = (
+        0
+        if not first
+        else max(0, min(seconds, (end or time.time()) - max(first, start)))
+    )
+    group = (
+        "diagnostics"
+        if direction.get("stage") in ("ablation", "generalisation")
+        or direction.get("family") in ("runtime", "evaluation", "transfer")
+        else "discovery"
+    )
+    return {"validation": validation, group: seconds - validation}
+
+
 def run_one(job, spec, monitor=None):
     path = HOME / f"worker-{job}.log"
     started = time.monotonic()
@@ -214,6 +242,7 @@ def run_one(job, spec, monitor=None):
             "usage",
             {
                 "seconds": time.monotonic() - started,
+                "allocation": allocation(c, job, time.monotonic() - started),
                 "peak_sampled_rss": peak or None,
                 "peak_device_mib": gpu_peak or None,
                 "device_utilization_pct": sum(gpu_use) / len(gpu_use)

@@ -2,6 +2,7 @@
 
 import json
 import math
+import time
 
 from . import records, store
 
@@ -21,6 +22,26 @@ FAMILIES = (
 )
 
 
+def allocation(c):
+    target = {"discovery": 0.5, "validation": 0.3, "diagnostics": 0.2}
+    usage = {key: 0.0 for key in target}
+    for row in c.execute(
+        """select e.payload from events e join jobs j on j.id=e.job where
+            e.kind='usage' and e.created>=? and """
+        + records.DEVELOPMENT,
+        (time.time() - 7 * 86400,),
+    ):
+        values = json.loads(row[0]).get("allocation", {})
+        for key in usage:
+            usage[key] += values.get(key, 0)
+    total = sum(usage.values())
+    shares = {key: round(n / max(1, total), 3) for key, n in usage.items()}
+    # Mandatory validation is scheduled inside the host job. Spare capacity can
+    # be used on new work. Never create a validation task just to hit a target.
+    next_work = max(("discovery", "diagnostics"), key=lambda k: target[k] - shares[k])
+    return {"week_share": shares, "target": target, "next_discretionary": next_work}
+
+
 def snapshot(limit=80):
     """Summarize only development plans and host-measured outcomes.
 
@@ -31,6 +52,7 @@ def snapshot(limit=80):
         raise ValueError("Invalid portfolio history limit")
     with store.read() as conn:
         rows = list(records.outcomes(conn, limit=limit, planned=True))
+        budget = allocation(conn)
 
     counts = {
         family: {
@@ -99,6 +121,7 @@ def snapshot(limit=80):
     return {
         "families": counts,
         "recommended": recommended,
+        "wall_time": budget,
         "history_count": len(rows),
         "recent": recent[:20],
     }
